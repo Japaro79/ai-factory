@@ -7,6 +7,9 @@ import { FACTORY_HOME } from "../adapters/projectRegistry.ts";
 
 export const DEFAULT_GLOBAL_SETTINGS = join(FACTORY_HOME, "check.json");
 
+/** The git call that decides whether a folder is inside a repository (a bare one and the git directory included). */
+export const COMMON_DIR_ARGS = ["rev-parse", "--git-common-dir"];
+
 export interface Seal {
   identity: string;
   lenses: string[];
@@ -90,7 +93,7 @@ export class CheckStore {
     private readonly repoRoot: string,
     private readonly globalSettings: string = DEFAULT_GLOBAL_SETTINGS,
   ) {
-    const common = execFileSync("git", ["rev-parse", "--git-common-dir"], { cwd: repoRoot, encoding: "utf8" }).trim();
+    const common = execFileSync("git", COMMON_DIR_ARGS, { cwd: repoRoot, encoding: "utf8" }).trim();
     this.dir = join(resolve(repoRoot, common), "factory-check");
   }
 

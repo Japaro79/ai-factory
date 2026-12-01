@@ -90,12 +90,14 @@ never with text from the file.
 
 The Checkpoint screen shows what `factory check mode status` prints (the effective mode and what decided it) and the
 raw value of each switch: the global one in `~/.ai-factory/check.json` and the one of the repository `factory config` was
-started in (its git root; the file is `factory-check/mode` in the git directory). Enter on a switch previews it with the
+started in (decided as `factory check` decides it, so a bare repository or the git directory itself counts; the file is `factory-check/mode` in the git directory). Enter on a switch previews it with the
 effective mode that would result (an explicit off anywhere wins); only `y` writes it, through the same store functions as
 `factory check mode on|off --scope global|repo`, so the files are byte-identical. Unlike the command, the screen takes a
 backup of the file first and prints its `factory setup restore <id>` line; that restores the git-directory file too (or
 removes it when it did not exist), since a backup records the exact path. `factory check mode` itself still takes no
-backup. Outside a git repository only the global switch is offered.
+backup. Outside a git repository only the global switch is offered. A `check.json` that is not valid JSON (or cannot be
+read) is said so on the screen and in the preview before the write replaces it; the write itself stays identical to the
+command's, and the backup holds the old file.
 
 The Projects screen lists the registered projects (the registry behind `factory projects`) and, for the selected one,
 its config file, repository, target, checks, limits and the AI per role, read through the same config loader. It is
