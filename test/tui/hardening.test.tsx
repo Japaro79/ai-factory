@@ -1,0 +1,186 @@
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
+import { join, relative, resolve } from "node:path";
+import { cleanup, render } from "ink-testing-library";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { Backups } from "../../src/harness/backups.ts";
+import { ConfigApp } from "../../src/tui/ConfigApp.tsx";
+import { bindActions, loadOverview, settle, type TuiActions, type TuiEnv } from "../../src/tui/state.ts";
+
+const DOWN = "\u001B[B";
+const ENTER = "\r";
+
+let root: string;
+let home: string;
+let env: TuiEnv;
+const settingsFile = () => join(root, "harness.json");
+beforeEach(async () => {
+  root = await mkdtemp(join(tmpdir(), "factory-tui-hardening-"));
+  home = join(root, "home");
+  await mkdir(home);
+  // Never the real home: every write of these tests goes under the temp folder.
+  expect(resolve(home)).not.toBe(resolve(homedir()));
+  await writeFile(join(root, "personal.md"), "Mine.\n");
+  env = {
+    home,
+    backups: new Backups(join(root, "backups")),
+    planOptions: { factoryHome: join(root, "factory"), personalFile: join(root, "personal.md"), settingsFile: settingsFile() },
+    factoryHome: join(root, "factory"),
+    notesFile: join(root, "notes.db"),
+    nodeVersion: "v22.13.0",
+    hasCommand: async (command) => command === "git",
+  };
+});
+afterEach(async () => {
+  cleanup();
+  await rm(root, { recursive: true, force: true });
+});
+
+async function tree(dir: string): Promise<string[]> {
+  const files: string[] = [];
+  const walk = async (d: string) => {
+    for (const e of await readdir(d, { withFileTypes: true }).catch(() => [])) {
+      const full = join(d, e.name);
+      if (e.isDirectory()) await walk(full);
+      else files.push(relative(dir, full).replace(/\\/g, "/"));
+    }
+  };
+  await walk(dir);
+  return files.sort();
+}
+
+async function frameWhere(lastFrame: () => string | undefined, check: (frame: string) => boolean): Promise<string> {
+  const deadline = Date.now() + 10_000;
+  for (;;) {
+    const frame = lastFrame() ?? "";
+    if (check(frame)) return frame;
+    if (Date.now() > deadline) throw new Error(`frame never matched:\n${frame}`);
+    await new Promise((r) => setTimeout(r, 20));
+  }
+}
+const has = (text: string) => (frame: string) => frame.includes(text);
+
+function open(actions: TuiActions = bindActions(env)) {
+  const app = render(<ConfigApp actions={actions} />);
+  const frame = (check: (frame: string) => boolean) => frameWhere(app.lastFrame, check);
+  return { ...app, frame };
+}
+
+describe("tui state guarded loads", () => {
+  it("loads the agents and settings together", async () => {
+    expect(await loadOverview(env)).toEqual({
+      agents: [
+        { agent: "claude-code", installed: false },
+        { agent: "codex", installed: false },
+        { agent: "opencode", installed: false },
+        { agent: "antigravity", installed: false },
+      ],
+      settings: { preset: "full", style: "mentor" },
+    });
+    expect(await bindActions(env).loadOverview()).toEqual(await loadOverview(env));
+  });
+
+  it("turns a rejected read into its message instead of a rejection", async () => {
+    expect(await settle(() => Promise.reject(new Error("disk gone")))).toEqual({ error: "disk gone" });
+    expect(await settle(async () => 42)).toEqual({ value: 42 });
+  });
+});
+
+describe("factory config hardening", () => {
+  const failing = (actions: TuiActions, after = 0): TuiActions => {
+    let calls = 0;
+    const fail = <T,>(real: () => Promise<T>) => () => (calls++ < after ? real() : Promise.reject(new Error("disk gone")));
+    return { ...actions, loadAgents: fail(actions.loadAgents), loadOverview: fail(actions.loadOverview) };
+  };
+
+  it("shows a load error as a message instead of reading forever", async () => {
+    const app = open(failing(bindActions(env)));
+    const frame = await app.frame(has("Could not read the agents: disk gone"));
+    expect(frame).not.toContain("Reading the agents...");
+  });
+
+  it("shows the result with its backup line even when the reload after a real run fails", async () => {
+    const app = open(failing(bindActions(env), 1));
+    await app.frame(has("> claude-code"));
+    app.stdin.write(DOWN);
+    await app.frame(has("> codex"));
+    app.stdin.write(ENTER);
+    await app.frame(has("> install"));
+    app.stdin.write(ENTER);
+    await app.frame(has("Press y to run it"));
+    app.stdin.write("y");
+    const frame = await app.frame(has("(undo: factory setup restore"));
+    expect(frame).toContain("Could not read the agents: disk gone");
+    expect(frame).not.toContain("Running factory setup");
+  });
+
+  it("y on a failed dry run writes nothing and goes back", async () => {
+    await writeFile(settingsFile(), JSON.stringify({ style: "loud" }));
+    const actions = bindActions(env);
+    const run = vi.spyOn(actions, "run");
+    const app = open(actions);
+    await app.frame(has("> claude-code"));
+    app.stdin.write(DOWN);
+    await app.frame(has("> codex"));
+    app.stdin.write(ENTER);
+    await app.frame(has("> install"));
+    app.stdin.write(ENTER);
+    await app.frame(has("The dry run failed (exit 1)"));
+    app.stdin.write("y");
+    const frame = await app.frame(has("Cancelled; nothing changed."));
+    expect(frame).toContain("> codex");
+    expect(run).not.toHaveBeenCalled();
+    expect(await tree(home)).toEqual([]);
+    expect(await tree(join(root, "backups"))).toEqual([]);
+    expect(await readFile(settingsFile(), "utf8")).toBe(JSON.stringify({ style: "loud" }));
+  });
+
+  it("refreshes Health after a real write, and on r", async () => {
+    const actions = bindActions(env);
+    const loadHealth = vi.spyOn(actions, "loadHealth");
+    const app = open(actions);
+    await app.frame(has("> claude-code"));
+    app.stdin.write("5");
+    await app.frame((f) => /skip\s+codex\s+not installed/.test(f));
+    expect(loadHealth).toHaveBeenCalledTimes(1);
+    app.stdin.write("r");
+    await vi.waitFor(() => expect(loadHealth).toHaveBeenCalledTimes(2));
+    await app.frame(has("failed, "));
+
+    app.stdin.write("1");
+    await app.frame(has("[1 Agents]"));
+    app.stdin.write(DOWN);
+    await app.frame(has("> codex"));
+    app.stdin.write(ENTER);
+    await app.frame(has("> install"));
+    app.stdin.write(ENTER);
+    await app.frame(has("Press y to run it"));
+    app.stdin.write("y");
+    await app.frame(has("(undo: factory setup restore"));
+    app.stdin.write("x");
+    await app.frame((f) => /> codex\s+installed/.test(f));
+    app.stdin.write("5");
+    const frame = await app.frame((f) => f.includes("failed, ") && !/skip\s+codex\s+not installed/.test(f));
+    expect(frame).toMatch(/\[5 Health\]/);
+    expect(loadHealth).toHaveBeenCalledTimes(3);
+  });
+
+  it("caps long output to the terminal height so the confirm prompt stays visible", async () => {
+    const lines = Array.from({ length: 80 }, (_, i) => ({ text: `codex: would write file-${i}`, error: false }));
+    const actions: TuiActions = { ...bindActions(env), preview: async () => ({ code: 0, lines }) };
+    const app = open(actions);
+    await app.frame(has("> claude-code"));
+    app.stdin.write(DOWN);
+    await app.frame(has("> codex"));
+    app.stdin.write(ENTER);
+    await app.frame(has("> install"));
+    app.stdin.write(ENTER);
+    const frame = await app.frame(has("Press y to run it"));
+    expect(frame).toContain("codex: would write file-0");
+    expect(frame).not.toContain("codex: would write file-79");
+    const shown = frame.split("\n").filter((l) => l.includes("would write file-")).length;
+    expect(frame).toContain(`… ${80 - shown} more lines`);
+    // The fallback height is 24 rows when the terminal reports none.
+    expect(frame.split("\n").length).toBeLessThanOrEqual(24);
+  });
+});
