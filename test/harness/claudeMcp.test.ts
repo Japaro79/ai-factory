@@ -205,6 +205,17 @@ describe("resolving a command on PATH", () => {
     expect(cmdExePath({ ComSpec: "C:/Windows/System32/cmd.exe" })).toBe("C:/Windows/System32/cmd.exe");
   });
 
+  it("never trusts three or more leading slashes, which collapse to a drive-rooted path, for ComSpec, SystemRoot and windir", () => {
+    for (const rooted of ["\\\\\\x", "///x", "\\//x", "////x\\cmd.exe"]) {
+      const system32 = "C:\\Windows\\System32\\cmd.exe";
+      expect(cmdExePath({ ComSpec: rooted }), rooted).toBe(system32);
+      expect(windowsSystem32Path("cmd.exe", { SystemRoot: rooted }), rooted).toBe(system32);
+      expect(windowsSystem32Path("cmd.exe", { windir: rooted }), rooted).toBe(system32);
+      expect(windowsSystem32Path("cmd.exe", { SystemRoot: rooted, windir: "E:\\W" }), rooted).toBe("E:\\W\\System32\\cmd.exe");
+    }
+    expect(cmdExePath({ ComSpec: "\\\\?\\C:\\Windows\\System32\\cmd.exe" })).toBe("\\\\?\\C:\\Windows\\System32\\cmd.exe");
+  });
+
   describe.runIf(process.platform === "win32")("with the real runner", () => {
     it("never runs a cmd.exe planted in the current folder when ComSpec is unset", async () => {
       await writeFile(join(root, "bin", "claude.cmd"), "@echo off\r\n");
