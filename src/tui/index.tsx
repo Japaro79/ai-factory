@@ -25,6 +25,7 @@ export async function configCommand(): Promise<number> {
     hasCommand: commandOnPath,
     runCommand,
     projects: new ProjectRegistry(),
+    launcher: { env: process.env, platform: process.platform },
   };
   const app = render(<ConfigApp actions={bindActions(env)} />);
   await app.waitUntilExit();

@@ -3,6 +3,7 @@ import { dirname, resolve } from "node:path";
 import type { Backups } from "./backups.ts";
 import { memoryRegistered, registerMemoryInClaude, unregisterMemoryInClaude, type CommandRunner } from "./claudeMcp.ts";
 import { jsonWrite, planHarness, type InstallOptions } from "./install.ts";
+import { launcherInstalled, launcherStep, type LauncherEnv } from "./launcher.ts";
 import { droppedComponents, isPreset, presetOnlyOnInstall, storedPreset, unknownPreset, type Preset } from "./preset.ts";
 import { AGENTS, applyPlan, harnessInstalled, HARNESS_DIR, type AgentId, type Plan } from "./rules.ts";
 import { DEFAULT_SETTINGS_FILE, isStyle, unknownStyle } from "./style.ts";
@@ -31,6 +32,11 @@ export interface SetupRun {
   hasCommand?: (command: string) => Promise<boolean>;
   /** Runs `claude mcp add`. Only the CLI passes the real runner; absent means nothing external runs. */
   runCommand?: CommandRunner;
+  /**
+   * The environment (PATH) and platform that turn on the `factory` launcher step, once per call after the agents. Only
+   * the CLI passes the real ones; absent means no launcher is written, read or removed.
+   */
+  launcher?: LauncherEnv;
   out: (line: string) => void;
   err: (line: string) => void;
 }
@@ -62,6 +68,7 @@ export async function setupAgents(run: SetupRun): Promise<number> {
   }
   let agents = requested as AgentId[];
   let claudeLeftover = false;
+  let launcherLeftover = false;
   if (run.action !== "install") {
     const uninstall = run.action === "uninstall";
     const installed: AgentId[] = [];
@@ -74,7 +81,9 @@ export async function setupAgents(run: SetupRun): Promise<number> {
         run.out(uninstall ? `${agent}: not installed, nothing to remove` : `${agent}: not installed, skipped (install it with: factory setup install --agent ${agent})`);
       }
     }
-    if (!installed.length && !claudeLeftover) {
+    // A retry after the agents are gone must still reach a launcher that stayed behind.
+    if (uninstall && !installed.length && !claudeLeftover && run.launcher) launcherLeftover = await launcherOnlyLeft(run);
+    if (!installed.length && !claudeLeftover && !launcherLeftover) {
       run.err(
         `${run.agentList ? "None of the requested agents has" : "No agent has"} the harness installed; ${uninstall ? "nothing to remove." : "run factory setup install first."}`,
       );
@@ -143,7 +152,28 @@ export async function setupAgents(run: SetupRun): Promise<number> {
     if (agent === "claude-code" && (await claudeMemoryStep(run))) failed++;
   }
   if (claudeLeftover && (await claudeMemoryStep(run))) failed++;
+  if (await launcherStepFor(run, agents)) failed++;
   return failed ? 1 : 0;
+}
+
+const factoryHomeOf = (run: SetupRun) => run.planOptions?.factoryHome ?? resolve(run.planOptions?.harnessDir ?? HARNESS_DIR, "..");
+
+/** Whether our launcher is still there while no agent at all has the harness. */
+async function launcherOnlyLeft(run: SetupRun): Promise<boolean> {
+  for (const agent of AGENTS) if (await harnessInstalled(agent, run.home)) return false;
+  return launcherInstalled(run.home, factoryHomeOf(run), run.launcher!);
+}
+
+/**
+ * The `factory` launcher, once per call. Install and sync write it; uninstall removes it only when no agent keeps the
+ * harness (a dry run counts the agents it lists as already removed). Returns true when it failed.
+ */
+async function launcherStepFor(run: SetupRun, agents: AgentId[]): Promise<boolean> {
+  if (!run.launcher) return false;
+  if (run.action === "uninstall") {
+    for (const agent of AGENTS) if ((!run.dryRun || !agents.includes(agent)) && (await harnessInstalled(agent, run.home))) return false;
+  }
+  return launcherStep({ action: run.action, home: run.home, factoryHome: factoryHomeOf(run), dryRun: run.dryRun, backups: run.backups, launcher: run.launcher, out: run.out, err: run.err });
 }
 
 /** The refusal for --style on a setup subcommand other than install. */
@@ -230,10 +260,9 @@ function claudeMemoryStep(run: SetupRun): Promise<boolean> {
   const step = run.action === "uninstall" ? unregisterMemoryInClaude : run.action === "install" || run.action === "sync" ? registerMemoryInClaude : undefined;
   if (!step) return Promise.resolve(false);
   // The same factory checkout planHarness points the other agents at.
-  const factoryHome = run.planOptions?.factoryHome ?? resolve(run.planOptions?.harnessDir ?? HARNESS_DIR, "..");
   return step({
     home: run.home,
-    factoryHome,
+    factoryHome: factoryHomeOf(run),
     dryRun: run.dryRun,
     backups: run.backups,
     hasCommand: run.hasCommand,
