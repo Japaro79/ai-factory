@@ -18,10 +18,11 @@ afterEach(async () => {
 });
 
 /** A project config from the shipped example, with a codex reviewer when asked. */
-async function project(name: string, codex: boolean, optIn = true) {
+async function project(name: string, codex: boolean, optIn = true, edit: (raw: any) => void = () => {}) {
   const raw = JSON.parse(await readFile(join(repo, "examples", "project.json"), "utf8"));
   raw.target.repoPath = join(home, name);
   raw.reviewers.security = codex ? { provider: "codex", effort: "high", ...(optIn ? { allowUnconfinedReads: true } : {}) } : raw.reviewers.security;
+  edit(raw);
   await mkdir(join(home, name), { recursive: true });
   const configPath = join(home, `${name}.json`);
   await writeFile(configPath, JSON.stringify(raw));
@@ -65,4 +66,27 @@ describe("factory poll over several projects", () => {
     expect(r.stderr).toContain('set "allowUnconfinedReads": true on reviewers.security');
     expect(r.status).toBe(1);
   }, 90_000);
+
+  const cases: [string, boolean, (raw: any) => void, string][] = [
+    ["codex maxTurns with the opt-in", true, (raw) => (raw.reviewers.security.maxTurns = 20), "alpha: codex has no maxTurns setting; remove maxTurns from reviewers.security"],
+    ["codex maxTurns without the opt-in", false, (raw) => (raw.reviewers.security.maxTurns = 20), "alpha: codex has no maxTurns setting; remove maxTurns from reviewers.security"],
+    ["allowUnconfinedReads on a Claude role", true, (raw) => (raw.reviewers.ux.allowUnconfinedReads = true), "alpha: allowUnconfinedReads is supported on codex roles only; remove it from reviewers.ux"],
+  ];
+  for (const [name, optIn, edit, message] of cases) {
+    it(`skips a project with ${name} and still runs the next one`, async () => {
+      const empty = join(home, "empty-path");
+      await mkdir(empty);
+      const projects = [await project("alpha", name.startsWith("codex"), optIn, edit), await project("beta", false)];
+      await mkdir(join(home, ".ai-factory"), { recursive: true });
+      await writeFile(join(home, ".ai-factory", "projects.json"), JSON.stringify({ projects }));
+      const r = spawnSync(process.execPath, [tsx, join(repo, "src", "cli.ts"), "poll"], {
+        env: { ...process.env, HOME: home, USERPROFILE: home, PATH: empty, Path: empty },
+        encoding: "utf8",
+        timeout: 60_000,
+      });
+      expect(r.stdout).toContain("— beta");
+      expect(r.stderr).toContain(message);
+      expect(r.status).toBe(1);
+    }, 90_000);
+  }
 });

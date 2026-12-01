@@ -12,7 +12,7 @@ import { initProject } from "./adapters/projectInit.ts";
 import { FACTORY_HOME, ProjectRegistry, runsDirFor } from "./adapters/projectRegistry.ts";
 import { ensureDashboard, systemDashboardDeps } from "./adapters/dashboardLauncher.ts";
 import { runTask, type FactoryDeps, type FactorySettings } from "./application/runTask.ts";
-import { loadConfig, UnconfinedReadsRefused } from "./config.ts";
+import { loadConfig, ProviderSettingsRefused } from "./config.ts";
 import { startDashboard } from "./dashboard/server.ts";
 
 const USAGE = `AI Factory v0
@@ -330,11 +330,11 @@ async function main(): Promise<number> {
         console.log(`— ${p.name}`);
         // Each project loads in turn, as before: a broken config stops at that project, after the ones before it ran.
         const config = await loadConfig(p.configPath).catch((error: unknown) => {
-          if (error instanceof UnconfinedReadsRefused) return error;
+          if (error instanceof ProviderSettingsRefused) return error;
           throw error;
         });
-        if (config instanceof UnconfinedReadsRefused) {
-          // A codex role without the opt-in is refused for this project only; the others still run.
+        if (config instanceof ProviderSettingsRefused) {
+          // A refused provider setting skips this project only; the others still run.
           console.error(`${p.name}: ${config.message}`);
           code = Math.max(code, 1);
           continue;

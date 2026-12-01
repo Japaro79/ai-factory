@@ -1,4 +1,4 @@
-import { execFile, spawn } from "node:child_process";
+import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { stat } from "node:fs/promises";
 import { extname, join, posix, win32 } from "node:path";
 
@@ -92,37 +92,102 @@ export const runCommand: CommandRunner = async (command, args) => {
 
 /** How long a timed-out run waits for the kill to finish before it gives up and settles anyway. */
 const KILL_GRACE_MS = 5_000;
+/** Elsewhere than Windows: how long the direct child gets to leave after SIGTERM before it is sent SIGKILL. */
+const TERM_GRACE_MS = 2_000;
+/** On Windows: how long `taskkill` gets before the direct child is killed instead. */
+const TASKKILL_TIMEOUT_MS = 3_000;
 
 /**
- * Stops the process `pid` and everything it started. On Windows `child.kill()` ends only the direct child, which for an
- * npm shim is `cmd.exe`, so the real program keeps the pipes open: `taskkill /T /F` on that one pid ends its whole
- * tree and nothing else (never a kill by name). Elsewhere the program itself is the child, so killing it is enough.
- * Resolves when the kill finished or failed; it never rejects.
+ * An absolute path to `file` in the Windows System32 folder, never a bare name: Node resolves a bare program name by
+ * looking in the current folder first, so a planted copy there could run. The Windows folder is `SystemRoot`, else
+ * `windir`, taken only when absolute, else `C:\Windows`.
  */
-export async function killProcessTree(pid: number, child?: { kill(signal?: NodeJS.Signals): boolean }): Promise<void> {
-  if (process.platform !== "win32") {
-    child?.kill("SIGKILL");
+export function windowsSystem32Path(file: string, env: NodeJS.ProcessEnv): string {
+  const root = [env.SystemRoot, env.windir].find((value) => value !== undefined && win32.isAbsolute(value)) ?? "C:\\Windows";
+  return win32.join(root, "System32", file);
+}
+
+/** The part of a child process the killer needs. */
+export interface KillableChild {
+  kill(signal?: NodeJS.Signals): boolean;
+  exitCode?: number | null;
+  signalCode?: NodeJS.Signals | null;
+  once?(event: "exit", listener: () => void): unknown;
+}
+
+const hasExited = (child?: KillableChild) => child !== undefined && (child.exitCode != null || child.signalCode != null);
+
+export interface KillDeps {
+  platform?: NodeJS.Platform;
+  env?: NodeJS.ProcessEnv;
+  spawnKiller?: typeof spawn;
+  termGraceMs?: number;
+  killerTimeoutMs?: number;
+}
+
+/**
+ * Stops the process `pid` it spawned; it never rejects and never touches a process that already exited.
+ * - Windows: `child.kill()` ends only the direct child, which for an npm shim is `cmd.exe`, so the real program keeps
+ *   the pipes open. `taskkill /pid <pid> /T /F` ends that one pid and every process it started (never a kill by
+ *   name). If taskkill is missing, throws, fails or hangs, the direct child is killed instead.
+ * - Elsewhere: SIGTERM to the direct child only (npm's codex launcher forwards it to the native program), then SIGKILL
+ *   if it is still alive after a short grace. Processes the child started and did not forward the signal to can
+ *   outlive it; the run still settles.
+ */
+export async function killProcessTree(pid: number, child?: KillableChild, deps: KillDeps = {}): Promise<void> {
+  if (hasExited(child)) return;
+  const env = deps.env ?? process.env;
+  if ((deps.platform ?? process.platform) !== "win32") {
+    child?.kill("SIGTERM");
+    if (!child?.once) return;
+    await new Promise<void>((done) => {
+      const timer = setTimeout(done, deps.termGraceMs ?? TERM_GRACE_MS);
+      timer.unref();
+      child.once?.("exit", () => {
+        clearTimeout(timer);
+        done();
+      });
+    });
+    if (!hasExited(child)) child.kill("SIGKILL");
     return;
   }
-  const taskkill = join(process.env.SystemRoot ?? process.env.windir ?? "C:\\Windows", "System32", "taskkill.exe");
+  const taskkill = windowsSystem32Path("taskkill.exe", env);
+  const root = win32.dirname(win32.dirname(taskkill));
   await new Promise<void>((done) => {
-    const killer = spawn(taskkill, ["/pid", String(pid), "/T", "/F"], { windowsHide: true, stdio: "ignore" });
-    killer.on("error", () => done());
-    killer.on("close", () => done());
+    try {
+      const killer = (deps.spawnKiller ?? spawn)(taskkill, ["/pid", String(pid), "/T", "/F"], {
+        windowsHide: true,
+        stdio: "ignore",
+        env: { ...env, SystemRoot: root },
+      });
+      const timer = setTimeout(() => {
+        killer.kill();
+        done();
+      }, deps.killerTimeoutMs ?? TASKKILL_TIMEOUT_MS);
+      timer.unref();
+      const finish = () => {
+        clearTimeout(timer);
+        done();
+      };
+      killer.on("error", finish);
+      killer.on("close", finish);
+    } catch {
+      done();
+    }
   });
-  // If taskkill could not end it (missing, refused), at least stop the direct child.
-  child?.kill("SIGKILL");
+  // Whatever taskkill did, a direct child still running is stopped.
+  if (!hasExited(child)) child?.kill("SIGKILL");
 }
 
 export interface ProcessRunnerDeps {
-  killTree?: (pid: number, child: { kill(signal?: NodeJS.Signals): boolean }) => Promise<void>;
+  killTree?: (pid: number, child: ChildProcess) => Promise<void>;
   killGraceMs?: number;
 }
 
 /**
  * Builds a runner like `runCommand`, started the same way and never through a shell, but with stdin, a working folder
  * and a timeout, and it returns the exit code with both outputs instead of rejecting on a non-zero exit. On timeout it
- * ends the spawned process and its whole tree (see `killProcessTree`) and rejects without waiting for the pipes to
+ * stops the spawned process (its whole tree on Windows; see `killProcessTree`) and rejects without waiting for the pipes to
  * close, so a grandchild that outlives the kill cannot keep the caller waiting.
  */
 export function createProcessRunner(deps: ProcessRunnerDeps = {}): ProcessRunner {
@@ -150,7 +215,7 @@ export function createProcessRunner(deps: ProcessRunnerDeps = {}): ProcessRunner
         const timedOut = () => reject(new Error(`${command} was stopped after at most ${options.timeoutMs} ms`));
         if (settled) return;
         settled = true;
-        const killed = child.pid === undefined ? Promise.resolve() : killTree(child.pid, child).catch(() => {});
+        const killed = child.pid === undefined ? Promise.resolve() : Promise.resolve().then(() => killTree(child.pid!, child)).catch(() => {});
         // Settle once the kill is done, or after the grace period when it hangs; never wait for `close`.
         const giveUp = new Promise<void>((r) => setTimeout(r, grace).unref());
         void Promise.race([killed, giveUp]).then(() => {

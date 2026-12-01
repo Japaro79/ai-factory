@@ -114,7 +114,7 @@ export async function loadConfig(path: string): Promise<FactoryConfig> {
 function refuseCodexWriters(raw: unknown): void {
   for (const role of ["builder", "specWriter"] as const) {
     const provider = (raw as Record<string, { provider?: unknown } | undefined> | null)?.[role]?.provider;
-    if (provider === "codex") throw new Error(writerOnlyClaude(role));
+    if (provider === "codex") throw new ProviderSettingsRefused(writerOnlyClaude(role));
   }
 }
 
@@ -127,12 +127,12 @@ function refuseCodexMaxTurns(raw: unknown): void {
   ];
   for (const [role, settings] of roles) {
     const s = settings as { provider?: unknown; maxTurns?: unknown } | null | undefined;
-    if (s?.provider === "codex" && s.maxTurns !== undefined) throw new Error(`codex has no maxTurns setting; remove maxTurns from ${role}`);
+    if (s?.provider === "codex" && s.maxTurns !== undefined) throw new ProviderSettingsRefused(`codex has no maxTurns setting; remove maxTurns from ${role}`);
   }
 }
 
-/** The refusal of a codex role that did not accept unconfined reads; `poll` skips the project that raises it. */
-export class UnconfinedReadsRefused extends Error {}
+/** A refused provider setting (codex on a writing role, maxTurns on codex, no unconfined-reads opt-in, ...); `poll` skips the project that raises it. */
+export class ProviderSettingsRefused extends Error {}
 
 /**
  * A codex role runs only with `"allowUnconfinedReads": true` on its own settings: codex can read any file of the user
@@ -156,12 +156,12 @@ function refuseUnconfinedReads(raw: unknown): void {
     const s = settings as { provider?: unknown; allowUnconfinedReads?: unknown } | null | undefined;
     if (s?.provider === "codex") {
       if (s.allowUnconfinedReads !== true) {
-        throw new UnconfinedReadsRefused(
+        throw new ProviderSettingsRefused(
           `${role} runs on codex, which can read any file of your user (its sandbox limits only writes, not reads); set "allowUnconfinedReads": true on ${role} to accept that, or use provider "claude"`,
         );
       }
     } else if (s !== null && typeof s === "object" && "allowUnconfinedReads" in s) {
-      throw new Error(`allowUnconfinedReads is supported on codex roles only; remove it from ${role}`);
+      throw new ProviderSettingsRefused(`allowUnconfinedReads is supported on codex roles only; remove it from ${role}`);
     }
   }
 }

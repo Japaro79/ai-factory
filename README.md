@@ -259,8 +259,11 @@ structured format.
 - Codex roles run `codex exec` with a read-only sandbox, never through a shell, and get the same prompt and answer
   schema as the Claude ones. A malformed answer is retried once; after that the reviewer counts as failed. So does any
   other failure to run codex (a timeout, codex gone after the check, an argument Windows cannot pass safely).
-- On a timeout (30 minutes per session) the factory ends the codex process and everything it started (on Windows
-  `taskkill /T /F` on that one process id, never by name), so a hung codex cannot hold a run or the poll lock.
+- On a timeout (30 minutes per session) the factory stops that codex process and rejects at once, so a hung codex cannot
+  hold a run or the poll lock. On Windows it ends the whole tree with `taskkill /T /F` on that one process id (never by
+  name; the direct child is killed if taskkill fails). Elsewhere it sends SIGTERM, which codex's launcher forwards to
+  the native program, and SIGKILL to the direct child after 2 seconds; a process that neither exits nor forwards the
+  signal can outlive the run.
 - `effort` is passed to codex as its reasoning effort. `maxTurns` has no codex equivalent: the config refuses it on a
   codex role instead of ignoring it.
 - **Codex reads are not confined, so every codex role must opt in.** `--sandbox read-only` stops codex writing; it does
