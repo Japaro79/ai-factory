@@ -68,6 +68,8 @@ const has = (text: string) => (frame: string) => frame.includes(text);
 const unwrapped = (frame: string) => frame.replace(/[ \t]*\n[ \t]*/g, " ");
 /** No whitespace at all: a long path wrapped anywhere (even inside it) still matches, whatever the temp folder length. */
 const squash = (text: string) => text.replace(/\s+/g, "");
+/** Like `has`, but whitespace-blind, so a wrap inside the text still matches. */
+const hasWrapped = (text: string) => (frame: string) => squash(frame).includes(squash(text));
 const showsText = (frame: string, text: string) => expect(squash(frame)).toContain(squash(text));
 
 function open(actions: TuiActions = bindActions(env)) {
@@ -125,7 +127,7 @@ describe("factory config Models screen", () => {
     expect(preview).toContain("A backup is taken first; undo with factory setup restore <id>.");
     showsText(preview, `would store x/y in ${settingsFile()}`);
     app.stdin.write("y");
-    const result = unwrapped(await app.frame(has("(undo: factory setup restore")));
+    const result = unwrapped(await app.frame(hasWrapped("(undo: factory setup restore")));
     expect(result).toContain("factory setup sync applies it to the installed agents");
     expect(result).toContain("s previews factory setup sync --agent opencode");
 
@@ -208,7 +210,7 @@ describe("factory config Models screen", () => {
     const preview = unwrapped(await app.frame(has("Press y to save it")));
     expect(preview).toContain("factory-builder on claude-code: opus -> default");
     app.stdin.write("y");
-    await app.frame(has("(undo: factory setup restore"));
+    await app.frame(hasWrapped("(undo: factory setup restore"));
     const handEdit = structuredClone(SEEDED) as Record<string, any>;
     delete handEdit.agents;
     expect(JSON.parse(await readFile(settingsFile(), "utf8"))).toEqual(handEdit);
@@ -227,7 +229,7 @@ describe("factory config Models screen", () => {
     app.stdin.write(ENTER);
     await app.frame(has("Press y to save it"));
     app.stdin.write("y");
-    await app.frame(has("s previews factory setup sync --agent opencode"));
+    await app.frame(hasWrapped("s previews factory setup sync --agent opencode"));
     const backups = await tree(join(root, "backups"));
     app.stdin.write("s");
     const frame = await app.frame(has("Press y to run it"));
@@ -282,7 +284,7 @@ describe("factory config Models screen", () => {
     app.stdin.write(ENTER);
     await app.frame(has("Press y to save it"));
     app.stdin.write("y");
-    await app.frame(has("(undo: factory setup restore"));
+    await app.frame(hasWrapped("(undo: factory setup restore"));
     app.stdin.write("x");
     const frame = await app.frame((f) => f.includes("Subagent models") && !f.includes("old-helper"));
     expect(frame).toMatch(/^> /m);
@@ -357,7 +359,7 @@ describe("factory config Models screen", () => {
       const app = open(actions);
       await toPreview(app, "haiku");
       app.stdin.write(`y${DOWN}y`);
-      await app.frame(has("(undo: factory setup restore"));
+      await app.frame(hasWrapped("(undo: factory setup restore"));
       await new Promise((r) => setTimeout(r, 100));
       expect(save).toHaveBeenCalledTimes(1);
       expect(await readdir(join(root, "backups"))).toHaveLength(1);
@@ -475,7 +477,7 @@ describe("factory config Models screen", () => {
       app.stdin.write(ENTER);
       await app.frame(has("Press y to save it"));
       app.stdin.write("y");
-      await app.frame(has("(undo: factory setup restore"));
+      await app.frame(hasWrapped("(undo: factory setup restore"));
       await new Promise((r) => setTimeout(r, 100));
       expect(save).toHaveBeenCalledTimes(1);
       expect(await readdir(join(root, "backups"))).toHaveLength(1);
@@ -519,7 +521,7 @@ describe("factory config Models screen", () => {
       const app = open(actions);
       await typedPreview(app);
       app.stdin.write("y");
-      await app.frame(has("(undo: factory setup restore"));
+      await app.frame(hasWrapped("(undo: factory setup restore"));
       await new Promise((r) => setTimeout(r, 100));
       expect(save).toHaveBeenCalledTimes(1);
     });

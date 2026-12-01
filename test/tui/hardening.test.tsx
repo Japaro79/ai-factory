@@ -62,6 +62,8 @@ async function frameWhere(lastFrame: () => string | undefined, check: (frame: st
   }
 }
 const has = (text: string) => (frame: string) => frame.includes(text);
+/** Like `has`, but whitespace-blind: the 100-column test terminal may wrap the line anywhere, whatever the temp folder length. */
+const hasWrapped = (text: string) => (frame: string) => frame.replace(/\s+/g, "").includes(text.replace(/\s+/g, ""));
 
 function open(actions: TuiActions = bindActions(env)) {
   const app = render(<ConfigApp actions={actions} />);
@@ -112,8 +114,8 @@ describe("factory config hardening", () => {
     app.stdin.write(ENTER);
     await app.frame(has("Press y to run it"));
     app.stdin.write("y");
-    const frame = await app.frame(has("(undo: factory setup restore"));
-    expect(frame).toContain("Could not read the agents: disk gone");
+    const frame = await app.frame(hasWrapped("(undo: factory setup restore"));
+    expect(hasWrapped("Could not read the agents: disk gone")(frame)).toBe(true);
     expect(frame).not.toContain("Running factory setup");
   });
 
@@ -171,7 +173,7 @@ describe("factory config hardening", () => {
       const app = open(actions);
       await toInstallPreview(app);
       app.stdin.write(`y${DOWN}y`);
-      await app.frame(has("(undo: factory setup restore"));
+      await app.frame(hasWrapped("(undo: factory setup restore"));
       await new Promise((r) => setTimeout(r, 100));
       expect(run).toHaveBeenCalledTimes(1);
       expect(await readdir(join(root, "backups"))).toHaveLength(1);
@@ -199,7 +201,7 @@ describe("factory config hardening", () => {
     app.stdin.write(ENTER);
     await app.frame(has("Press y to run it"));
     app.stdin.write("y");
-    await app.frame(has("(undo: factory setup restore"));
+    await app.frame(hasWrapped("(undo: factory setup restore"));
     app.stdin.write("x");
     await app.frame((f) => /> codex\s+installed/.test(f));
     app.stdin.write("5");
