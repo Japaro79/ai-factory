@@ -384,7 +384,7 @@ describe("the generated launcher runs the checkout (S3)", () => {
     expect(await run("install", launcherEnv(bin(".local", "bin")))).toBe(0);
     const elsewhere = join(root, "elsewhere");
     await mkdir(elsewhere, { recursive: true });
-    const planted = windows ? ["node.bat", "node.cmd"] : ["node"];
+    const planted = windows ? ["node.bat", "node.cmd", "node.exe"] : ["node"];
     for (const name of planted) await writeFile(join(elsewhere, name), windows ? "@echo PLANTED\r\n" : "#!/bin/sh\necho PLANTED\n");
     if (!windows) await chmod(join(elsewhere, "node"), 0o755);
     return elsewhere;
@@ -414,6 +414,29 @@ const cleanEnv = () => Object.fromEntries(Object.entries(process.env).filter(([k
     const line = `""${bin(".local", "bin", "factory.cmd")}" ${args.slice(0, 3).map((a) => (a.includes(" ") ? `"${a}"` : a)).join(" ")}"`;
     const result = spawnSync(process.env.ComSpec ?? "cmd.exe", ["/d", "/s", "/c", line], { cwd: elsewhere, encoding: "utf8", windowsVerbatimArguments: true, env: { ...cleanEnv(), PATH: `${nodeDir};${process.env.SystemRoot}\\System32` } });
     check(result, elsewhere, 3);
+  });
+
+  // Uninstall run through factory.cmd deletes it while cmd.exe is still running it.
+  it.skipIf(!windows).each([0, 7])("factory.cmd keeps exit code %i and prints nothing else when the command deletes it", async (code) => {
+    const elsewhere = await install();
+    const cmd = bin(".local", "bin", "factory.cmd");
+    await writeFile(join(checkout, "node_modules", "tsx", "dist", "cli.mjs"), `import { rmSync } from "node:fs";\nrmSync(process.argv[3]);\nprocess.exit(${code});\n`);
+    const result = spawnSync(process.env.ComSpec ?? "cmd.exe", ["/d", "/s", "/c", `""${cmd}" "${cmd}""`], { cwd: elsewhere, encoding: "utf8", windowsVerbatimArguments: true, env: { ...cleanEnv(), PATH: `${nodeDir};${process.env.SystemRoot}\\System32` } });
+    expect(await exists(cmd)).toBe(false);
+    expect({ status: result.status, stdout: result.stdout, stderr: result.stderr }).toEqual({ status: code, stdout: "", stderr: "" });
+  });
+
+  it.skipIf(!windows)("factory.cmd called from another batch file returns to it with the exit code and leaves its variables alone", async () => {
+    const elsewhere = await install();
+    await writeFile(join(elsewhere, "outer.cmd"), `@echo off\r\ncall "%LAUNCHER%" status >NUL\r\necho after %ERRORLEVEL% [%FACTORY_NODE%]\r\nexit /b 5\r\n`);
+    const result = spawnSync(process.env.ComSpec ?? "cmd.exe", ["/d", "/s", "/c", ".\\outer.cmd"], { cwd: elsewhere, encoding: "utf8", windowsVerbatimArguments: true, env: { ...cleanEnv(), LAUNCHER: bin(".local", "bin", "factory.cmd"), PATH: `${nodeDir};${process.env.SystemRoot}\\System32` } });
+    expect({ status: result.status, stdout: result.stdout.trim(), stderr: result.stderr }).toEqual({ status: 5, stdout: "after 7 []", stderr: "" });
+  });
+
+  it.skipIf(!windows)("factory.cmd without node.exe on PATH says so, exits 127 and never runs one from the working folder", async () => {
+    const elsewhere = await install();
+    const result = spawnSync(process.env.ComSpec ?? "cmd.exe", ["/d", "/s", "/c", `""${bin(".local", "bin", "factory.cmd")}" status"`], { cwd: elsewhere, encoding: "utf8", windowsVerbatimArguments: true, env: { ...cleanEnv(), PATH: `${process.env.SystemRoot}\\System32` } });
+    expect({ status: result.status, stdout: result.stdout, stderr: result.stderr.trim() }).toEqual({ status: 127, stdout: "", stderr: "factory: node.exe was not found on PATH" });
   });
 
   it.skipIf(!windows)("factory.cmd keeps ! and quotes in arguments", async () => {

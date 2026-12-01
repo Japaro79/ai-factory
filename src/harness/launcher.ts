@@ -76,10 +76,24 @@ export function launcherFiles(factoryHome: string, platform: NodeJS.Platform): L
     ].join("\n"),
     "//",
   );
-  // The batch file stays ASCII: the checkout path lives in the .mjs. NoDefaultCurrentDirectoryInExePath stops cmd.exe
-  // from running a node.exe or node.bat planted in the working folder; DisableDelayedExpansion keeps `!` in arguments.
+  // The batch file stays ASCII: the checkout path lives in the .mjs. node.exe comes from PATH (%%~$PATH:I), so a node
+  // planted in the working folder never runs; DisableDelayedExpansion keeps `!` in arguments. The last line is read
+  // whole, and its goto to a missing label ends the batch before node starts: cmd.exe never reads the file again, so
+  // `setup uninstall` can delete it and node's exit code still comes through (npm's shims do the same).
   const cmd = seal(
-    ["@echo off", MARK, "setlocal DisableDelayedExpansion", 'set "NoDefaultCurrentDirectoryInExePath=1"', 'node "%~dp0factory-launcher.mjs" %*', "exit /b %ERRORLEVEL%", ""].join("\r\n"),
+    [
+      "@echo off",
+      MARK,
+      "setlocal DisableDelayedExpansion",
+      'set "FACTORY_NODE="',
+      'for %%I in (node.exe) do set "FACTORY_NODE=%%~$PATH:I"',
+      "if not defined FACTORY_NODE (",
+      "  >&2 echo factory: node.exe was not found on PATH",
+      "  exit /b 127",
+      ")",
+      'endlocal & goto #_factory_# 2>NUL || cd . & "%FACTORY_NODE%" "%~dp0factory-launcher.mjs" %*',
+      "",
+    ].join("\r\n"),
     "rem",
   );
   return [{ name: "factory.cmd", content: cmd }, { name: "factory-launcher.mjs", content: mjs }, ...files];
