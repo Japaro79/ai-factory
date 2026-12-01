@@ -184,7 +184,7 @@ export class CheckStore {
    * Removes a lock that looked abandoned. Several waiters can see the same one, and a slow holder can release it and
    * another waiter take it between that look and the removal, so the takeover is serialized by its own short-lived
    * lock and never deletes by name: it renames the lock to a name nobody else uses, checks that what it moved really is
-   * stale, and puts it back (a link, which never overwrites) when it moved a live one. True when it removed a stale lock.
+   * stale, and puts it back (a link, which never overwrites) when it moved a live one. True when the lock is gone or no longer stale, so the caller can try to create it again at once.
    */
   private async takeOver(lock: string): Promise<boolean> {
     const guard = `${lock}.takeover`;
@@ -197,6 +197,9 @@ export class CheckStore {
       return false;
     }
     try {
+      // Look again now that no other takeover can run: the waiter before us may already have replaced the stale lock.
+      const current = await this.fs.stat(lock).then((s) => Date.now() - s.mtimeMs, () => 0);
+      if (current <= STALE_LOCK_MS) return true;
       const moved = `${lock}.${token}.stale`;
       try {
         await this.fs.rename(lock, moved);

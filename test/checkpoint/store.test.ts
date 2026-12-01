@@ -1,6 +1,6 @@
 import { execFileSync, spawn } from "node:child_process";
 import { existsSync, realpathSync } from "node:fs";
-import { link as realLink, mkdir, mkdtemp, readdir, readFile, rename as realRename, rm, utimes, writeFile, writeFile as realWriteFile } from "node:fs/promises";
+import { link as realLink, mkdir, mkdtemp, readdir, readFile, rename as realRename, rm, stat as realStat, utimes, writeFile, writeFile as realWriteFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -181,6 +181,28 @@ describe("CheckStore.withLock under contention", () => {
     await expect(store.withLock(async () => "never", 200)).rejects.toThrow(/still updating this review/);
     expect(await readFile(lockPath(store), "utf8")).toBe("fresh-owner");
     expect(await readdir(store.worktreeDir)).toEqual(["pending.lock"]);
+  });
+
+  it("looks at the lock again before moving it, because the waiter before it may have replaced the stale one", async () => {
+    let looks = 0;
+    let moves = 0;
+    const store: CheckStore = new CheckStore(repo, join(home, "check.json"), {
+      // The first look at the lock saw the old, stale file; by the time this waiter holds the guard it is a live one.
+      stat: (async (path: string) => {
+        const real = await realStat(path);
+        if (path === lockPath(store) && looks++ === 0) return { ...real, mtimeMs: Date.now() - STALE_LOCK_MS - 5_000 };
+        return real;
+      }) as FsOps["stat"],
+      rename: async (from, to) => {
+        if (String(from) === lockPath(store)) moves++;
+        return realRename(from, to);
+      },
+    });
+    await mkdir(store.worktreeDir, { recursive: true });
+    await writeFile(lockPath(store), "fresh-owner");
+    await expect(store.withLock(async () => "never", 200)).rejects.toThrow(/still updating this review/);
+    expect(moves).toBe(0);
+    expect(await readFile(lockPath(store), "utf8")).toBe("fresh-owner");
   });
 
   it("does not take over while another waiter is taking over", async () => {
