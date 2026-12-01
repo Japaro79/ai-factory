@@ -63,6 +63,7 @@ export function CheckpointScreen({ status, selected, view, maxLines }: Checkpoin
       <Text bold>{`Checkpoint: ${s.mode.on ? "on" : "off"} (decided by ${s.mode.decidedBy})`}</Text>
       <Text>{`Global:      ${shown(s.global)}  (${s.globalFile})`}</Text>
       {s.repoRoot ? <Text>{`Repository:  ${shown(s.repo)}  (${s.repoFile})`}</Text> : <Text>Not inside a git repository: only the global switch is available.</Text>}
+      {s.globalProblem && <Text color="red">{s.globalProblem}</Text>}
       <Text dimColor>An explicit off anywhere wins; then an explicit on; nobody choosing means on.</Text>
       <Box flexDirection="column" marginTop={1}>
         {choices.slice(start, end).map((choice, offset) => (

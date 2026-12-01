@@ -51,7 +51,7 @@ beforeEach(async () => {
 });
 afterEach(async () => {
   cleanup();
-  await rm(root, { recursive: true, force: true });
+  await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
 
 async function tree(dir: string): Promise<string[]> {
@@ -138,6 +138,65 @@ describe("Checkpoint state", () => {
     const saved = await saveCheckpoint({ ...env, cwd: plain }, { scope: "global", mode: "on" });
     expect(saved.code).toBe(0);
     expect(JSON.parse((await read(checkFile()))!)).toEqual({ mode: "on" });
+  });
+
+  it("decides inside a repository as the CLI does: a bare repository and the .git folder count", async () => {
+    const bare = join(root, "bare.git");
+    await mkdir(bare);
+    git(bare, "init", "-q", "--bare");
+    await new CheckStore(bare, checkFile()).setMode("off", "repo");
+    const dotGit = join(repo, ".git");
+    await new CheckStore(dotGit, checkFile()).setMode("off", "repo");
+    for (const cwd of [bare, dotGit]) {
+      const status = await loadCheckpoint({ ...env, cwd });
+      expect(status.mode).toEqual({ on: false, decidedBy: "repo" });
+      expect(status.repo).toBe("off");
+      expect(checkChoices(status)).toHaveLength(4);
+      expect((await checkCommand({ action: "mode", arg: "status", cwd }, { settings: checkFile() })).output).toBe("Checkpoint: off (decided by repo)");
+      expect((await previewCheckpoint({ ...env, cwd }, { scope: "global", mode: "on" })).after).toEqual({ on: false, decidedBy: "repo" });
+    }
+    // The repository switch writes what  writes there.
+    const other = join(root, "other.git");
+    await mkdir(other);
+    git(other, "init", "-q", "--bare");
+    await checkCommand({ action: "mode", arg: "on", cwd: bare, scope: "repo" }, { settings: checkFile() });
+    await saveCheckpoint({ ...env, cwd: other }, { scope: "repo", mode: "on" });
+    expect(await read(repoFile(other, checkFile()))).toBe(await read(repoFile(bare, checkFile())));
+    // Outside any repository nothing changes: only the global switch.
+    const plain = join(root, "plain-dir");
+    await mkdir(plain);
+    expect(checkChoices(await loadCheckpoint({ ...env, cwd: plain }))).toHaveLength(2);
+  });
+
+  it("says a malformed or unreadable check.json is one, before it is overwritten, and still writes what the command writes", async () => {
+    await writeFile(checkFile(), "{ not json SECRET123");
+    const status = await loadCheckpoint(env);
+    expect(status.globalProblem).toBe(`${checkFile()} is not valid JSON; saving replaces it (a backup is taken first).`);
+    const preview = await previewCheckpoint(env, { scope: "global", mode: "off" });
+    expect(preview.outcome.lines.map((l) => l.text).join(" ")).toContain("is not valid JSON; saving replaces it");
+    expect(JSON.stringify(preview)).not.toContain("SECRET123");
+    const cliRepo = await makeRepo("cli-bad");
+    const cliSettings = join(root, "cli-bad.json");
+    await writeFile(cliSettings, "{ not json SECRET123");
+    await checkCommand({ action: "mode", arg: "off", cwd: cliRepo }, { settings: cliSettings });
+    await saveCheckpoint(env, { scope: "global", mode: "off" });
+    expect(await read(checkFile())).toBe(await read(cliSettings));
+    expect((await loadCheckpoint(env)).globalProblem).toBeUndefined();
+    await rm(checkFile());
+    await mkdir(checkFile());
+    expect((await loadCheckpoint(env)).globalProblem).toMatch(/cannot be read \(EISDIR\)/);
+  });
+
+  it("shows the backup id when the write fails after the snapshot", async () => {
+    const store = new CheckStore(repo, checkFile());
+    await writeFile(store.dir, "a file where the folder should be");
+    const out = await saveCheckpoint(env, { scope: "repo", mode: "off" });
+    expect(out.code).toBe(1);
+    const id = out.lines[0]!.text.match(/backup (\S+) \(undo: factory setup restore \S+\)/)?.[1];
+    expect(id).toBeDefined();
+    expect(out.lines.at(-1)!.error).toBe(true);
+    await env.backups.restore(id!);
+    expect(await read(store.dir)).toBe("a file where the folder should be");
   });
 
   it("writes the very bytes `factory check mode on|off --scope` writes, keeping other keys of check.json", async () => {

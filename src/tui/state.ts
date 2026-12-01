@@ -36,7 +36,7 @@ export interface TuiEnv {
   projects?: { list(): Promise<ProjectEntry[]> };
   /** The global Checkpoint settings file (check.json); defaults to ~/.ai-factory/check.json. */
   checkSettings?: string;
-  /** The directory `factory config` started in, whose git root is the repository of the Checkpoint switch. */
+  /** The directory `factory config` started in, which is the repository of the Checkpoint switch when `factory check` would find one there. */
   cwd?: string;
   /** The PATH and platform for the `factory` launcher. Only the CLI passes the real ones; absent means none is touched. */
   launcher?: LauncherEnv;
