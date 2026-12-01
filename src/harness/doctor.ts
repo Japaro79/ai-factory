@@ -5,6 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 import { claudeMcpAddLine, MEMORY_SERVER, memoryRegistered } from "./claudeMcp.ts";
 import { planHarness, type InstallOptions } from "./install.ts";
+import { launcherCheck, type LauncherEnv } from "./launcher.ts";
 import { AGENTS, harnessInstalled, type AgentId } from "./rules.ts";
 
 /**
@@ -30,6 +31,8 @@ export interface DoctorRun {
   agentList?: string;
   planOptions?: InstallOptions;
   hasCommand: (command: string) => Promise<boolean>;
+  /** The PATH and platform for the `launcher` check. Absent means that check is left out. */
+  launcher?: LauncherEnv;
   json: boolean;
   out: (line: string) => void;
   err: (line: string) => void;
@@ -117,6 +120,7 @@ export async function runDoctor(run: DoctorRun): Promise<number> {
   const checks: Check[] = [nodeCheck(run.nodeVersion), await factoryCheck(run.factoryHome)];
   for (const agent of requested as AgentId[]) checks.push(await agentCheck(agent, run));
   if (checks.some((c) => c.name === "claude-code" && c.status !== "skip")) checks.push(await claudeMcpCheck(run));
+  if (run.launcher) checks.push({ name: "launcher", ...(await launcherCheck(run.home, run.factoryHome, run.launcher)) });
   checks.push(await memoryCheck(run.notesFile));
   checks.push(await toolCheck("git", true, run), await toolCheck("gh", false, run), await toolCheck("codegraph", false, run));
 

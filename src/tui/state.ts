@@ -4,6 +4,7 @@ import { runDoctor } from "../harness/doctor.ts";
 import type { InstallOptions } from "../harness/install.ts";
 import { storedPreset } from "../harness/preset.ts";
 import { AGENTS, harnessInstalled, type AgentId } from "../harness/rules.ts";
+import type { LauncherEnv } from "../harness/launcher.ts";
 import { setupAgents } from "../harness/setup.ts";
 import { DEFAULT_SETTINGS_FILE, storedStyle } from "../harness/style.ts";
 
@@ -26,6 +27,8 @@ export interface TuiEnv {
   hasCommand: (command: string) => Promise<boolean>;
   /** Runs `claude mcp add|remove`. Only the CLI passes the real runner; absent means nothing external runs. */
   runCommand?: CommandRunner;
+  /** The PATH and platform for the `factory` launcher. Only the CLI passes the real ones; absent means none is touched. */
+  launcher?: LauncherEnv;
 }
 
 export type AgentAction = "install" | "sync" | "uninstall";
@@ -86,6 +89,7 @@ async function setupFor(env: TuiEnv, agent: AgentId, action: AgentAction, dryRun
       planOptions: env.planOptions,
       hasCommand: env.hasCommand,
       runCommand: env.runCommand,
+      launcher: env.launcher,
       out,
       err,
     }),
@@ -102,6 +106,7 @@ export async function loadHealth(env: TuiEnv): Promise<Outcome> {
       nodeVersion: env.nodeVersion,
       planOptions: env.planOptions,
       hasCommand: env.hasCommand,
+      launcher: env.launcher,
       json: false,
       out,
       err,
