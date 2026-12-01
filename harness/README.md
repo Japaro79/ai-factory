@@ -118,6 +118,22 @@ entries outside the Codex block stay too. A JSON config with comments or trailin
 For Claude Code it also runs `claude mcp remove --scope user ai-factory-memory` after backing up `~/.claude.json`
 (when `claude` is not on PATH it prints that command for you to run).
 
+### The `factory` launcher
+
+`install` and `sync` also put a `factory` command in a folder on PATH, so factory runs from any repository without
+`~/.ai-factory/home` or the checkout path. The folder is the first of `~/.local/bin`, `~/AppData/Roaming/npm` (Windows
+only) and `~/bin` that is on PATH, or an existing launcher of ours there; when none is on PATH it writes
+`~/.local/bin` and prints a line telling you to add it. PATH is never edited. Windows gets `factory.cmd`
+(cmd, PowerShell), a small `factory-launcher.mjs` it starts (so a non-ASCII checkout path survives cmd.exe's code
+page) and an `sh` `factory` for Git Bash; elsewhere only `factory` (mode 755). They run the checkout's own `tsx` and
+`src/cli.ts` with Node and pass arguments, working folder and exit code through; `node` is taken from PATH, never from
+the working folder. Each file carries an ownership marker with a hash: a file without it (a foreign `factory`) is
+reported and left alone without failing the install; one of ours you edited is kept as `kept modified`; one left by
+another checkout is rewritten. The step is backed up and undone by `setup restore`, and `--dry-run` writes nothing.
+`uninstall` removes the unmodified launcher only once no agent keeps the harness (a retry reaches it if it is all that
+is left). `doctor` reports a `launcher` check: ok when `factory` on PATH is our up-to-date launcher, otherwise a
+warning with the fix (missing, another checkout, folder not on PATH, shadowed by another file); it never fails.
+
 `doctor` changes nothing. It checks the Node version, the factory's `node_modules`, whether each installed agent is up to
 date (a warning points to `sync`), the memory store, the `ai-factory-memory` server in Claude Code (with the
 `claude mcp add` command when it is missing) and `git`, `gh` and `codegraph` on PATH. Warnings never fail; any

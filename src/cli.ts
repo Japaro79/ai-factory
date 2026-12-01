@@ -37,10 +37,13 @@ Usage:
                                               it; switching removes what the new one leaves out, after a backup.
   factory setup sync [--agent a,b] [--dry-run]  Refresh the harness only where it is already installed, after pulling
                                               factory changes; never installs into a new agent.
+                                              Install and sync also put a factory launcher in a PATH folder.
   factory setup uninstall [--agent a,b] [--dry-run]  Remove only our content from the agents that have the harness;
                                               keeps permission rules and lists the files you modified.
+                                              Removes the launcher when no agent keeps the harness.
   factory setup doctor [--agent a,b] [--json]  Read-only health check: Node, dependencies, each agent up to date,
-                                              memory store, memory MCP in Claude Code, git/gh/codegraph. Exit 1 on fail.
+                                              memory store, memory MCP in Claude Code, the factory launcher on PATH,
+                                              git/gh/codegraph. Exit 1 on fail.
   factory setup restore <backup id>           Undo a setup install, sync or uninstall from its backup.
   factory update [--check]                    Update this factory checkout: on a clean main, git pull --ff-only, npm ci
                                               (only when package.json or the lockfile changed), then setup sync.
@@ -440,6 +443,7 @@ async function setupCommand(
       nodeVersion: process.version,
       agentList,
       hasCommand: commandOnPath,
+      launcher: { env: process.env, platform: process.platform },
       json,
       out: console.log,
       err: console.error,
@@ -464,7 +468,7 @@ async function setupCommand(
   // nothing external without them.
   const { commandOnPath } = await import("./harness/doctor.ts");
   const { runCommand } = await import("./harness/claudeMcp.ts");
-  return setupAgents({ action, agentList, dryRun, home: homedir(), backups, style, preset, hasCommand: commandOnPath, runCommand, out: console.log, err: console.error });
+  return setupAgents({ action, agentList, dryRun, home: homedir(), backups, style, preset, hasCommand: commandOnPath, runCommand, launcher: { env: process.env, platform: process.platform }, out: console.log, err: console.error });
 }
 
 /** `factory update [--check]`: fast-forward this checkout to origin/main, reinstall changed dependencies, resync. */

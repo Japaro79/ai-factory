@@ -166,7 +166,7 @@ factory setup install --dry-run     # see every file it would change
 factory setup install               # install for all four agents (or --agent claude-code,codex)
 factory setup install --style neutral  # response style: mentor (default), neutral or none; sync keeps it
 factory setup install --preset minimal  # full (default), rules (blocks, style, memory MCP) or minimal (memory only)
-factory setup sync                  # after pulling: refresh only the agents already set up
+factory setup sync                  # after pulling: refresh only the agents already set up (install and sync also put `factory` on PATH)
 factory setup uninstall --dry-run   # see what removing the harness would change (or --agent codex)
 factory setup uninstall             # remove only our content; files you modified are kept and listed
 factory setup doctor                # read-only health check of the setup (exit 1 on a failure)
