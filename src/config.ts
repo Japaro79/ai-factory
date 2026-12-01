@@ -31,6 +31,8 @@ const codexSettings = z.object({
   model: z.string().optional(),
   effort: effort.optional(),
   maxTurns: z.never().optional(),
+  /** Codex's sandbox limits writes only; the role runs only when this is set, accepting that it can read any file. */
+  allowUnconfinedReads: z.boolean().optional(),
 });
 
 /** Settings of a read-only role (a reviewer, the lesson writer), which may run on either provider. */
@@ -96,6 +98,7 @@ export async function loadConfig(path: string): Promise<FactoryConfig> {
   const raw = JSON.parse(await readFile(absolute, "utf8"));
   refuseCodexWriters(raw);
   refuseCodexMaxTurns(raw);
+  refuseUnconfinedReads(raw);
   const config = configSchema.parse(raw);
   if (!isAbsolute(config.target.repoPath)) {
     config.target.repoPath = resolve(absolute, "..", config.target.repoPath);
@@ -125,6 +128,41 @@ function refuseCodexMaxTurns(raw: unknown): void {
   for (const [role, settings] of roles) {
     const s = settings as { provider?: unknown; maxTurns?: unknown } | null | undefined;
     if (s?.provider === "codex" && s.maxTurns !== undefined) throw new Error(`codex has no maxTurns setting; remove maxTurns from ${role}`);
+  }
+}
+
+/** The refusal of a codex role that did not accept unconfined reads; `poll` skips the project that raises it. */
+export class UnconfinedReadsRefused extends Error {}
+
+/**
+ * A codex role runs only with `"allowUnconfinedReads": true` on its own settings: codex can read any file of the user
+ * (its sandbox limits writes only) and the factory's `readOnlyPaths` do not apply to it. The setting is refused on any
+ * other role, so it never reaches the Claude ones.
+ */
+function refuseUnconfinedReads(raw: unknown): void {
+  const root = raw as {
+    builder?: unknown;
+    specWriter?: unknown;
+    reviewers?: Record<string, unknown>;
+    memory?: { enabled?: unknown; lessonWriter?: unknown };
+  } | null;
+  const roles: [string, unknown][] = [
+    ["builder", root?.builder],
+    ["specWriter", root?.specWriter],
+    ...Object.entries(root?.reviewers ?? {}).map(([lens, settings]): [string, unknown] => [`reviewers.${lens}`, settings]),
+    ...(root?.memory?.enabled === false ? [] : ([["memory.lessonWriter", root?.memory?.lessonWriter]] as [string, unknown][])),
+  ];
+  for (const [role, settings] of roles) {
+    const s = settings as { provider?: unknown; allowUnconfinedReads?: unknown } | null | undefined;
+    if (s?.provider === "codex") {
+      if (s.allowUnconfinedReads !== true) {
+        throw new UnconfinedReadsRefused(
+          `${role} runs on codex, which can read any file of your user (its sandbox limits only writes, not reads); set "allowUnconfinedReads": true on ${role} to accept that, or use provider "claude"`,
+        );
+      }
+    } else if (s !== null && typeof s === "object" && "allowUnconfinedReads" in s) {
+      throw new Error(`allowUnconfinedReads is supported on codex roles only; remove it from ${role}`);
+    }
   }
 }
 

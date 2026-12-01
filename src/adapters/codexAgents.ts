@@ -15,6 +15,8 @@ export interface CodexSettings {
   model?: string;
   /** Passed as `-c model_reasoning_effort=<effort>`; without it codex uses its own default. */
   effort?: string;
+  /** Codex can read any file of the user; the role refuses to start unless this is true (set in the config). */
+  allowUnconfinedReads?: boolean;
 }
 
 /** A reviewer reads a whole worktree; the limit only stops a session that hangs. */
@@ -63,6 +65,9 @@ const tail = (text: string) => (text.length > STDERR_TAIL ? `…${text.slice(-ST
  * end of stderr. Codex reports no price, so the cost is 0.
  */
 export async function runCodex<S extends z.ZodType>(opts: CodexRunOptions<S>, run: ProcessRunner = runProcess): Promise<AgentResult<z.infer<S>>> {
+  if (opts.settings.allowUnconfinedReads !== true) {
+    throw new AgentFailure('codex was not started: it can read any file of your user, so the role needs "allowUnconfinedReads": true', 0);
+  }
   try {
     return await runCodexSession(opts, run);
   } catch (error) {

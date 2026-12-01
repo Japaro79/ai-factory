@@ -242,12 +242,12 @@ for interactive use never changes what the factory runs; set a `model` here only
 
 ```json
 "reviewers": {
-  "security": { "provider": "codex" },
+  "security": { "provider": "codex", "allowUnconfinedReads": true },
   "ux": { "model": "claude-sonnet-5-5", "effort": "medium", "maxTurns": 20 },
   "ui": { "model": "claude-sonnet-5-5", "effort": "medium", "maxTurns": 20 },
-  "code": { "provider": "codex" }
+  "code": { "provider": "codex", "allowUnconfinedReads": true }
 },
-"memory": { "lessonWriter": { "provider": "codex" } }
+"memory": { "lessonWriter": { "provider": "codex", "allowUnconfinedReads": true } }
 ```
 
 Why: a reviewer built on the same model as the builder shares its blind spots and tends to miss what the builder
@@ -263,10 +263,12 @@ structured format.
   `taskkill /T /F` on that one process id, never by name), so a hung codex cannot hold a run or the poll lock.
 - `effort` is passed to codex as its reasoning effort. `maxTurns` has no codex equivalent: the config refuses it on a
   codex role instead of ignoring it.
-- **Reads are not confined.** `--sandbox read-only` stops codex writing; it does not stop it reading files outside the
-  worktree, and the factory's `readOnlyPaths` list is not applied to codex (it is to the Claude roles). Codex's
-  per-path read rules need its elevated Windows sandbox, which the factory does not set up. Do not point a codex
-  reviewer at issues or patches you do not trust on a machine whose files must stay private.
+- **Codex reads are not confined, so every codex role must opt in.** `--sandbox read-only` stops codex writing; it does
+  not stop it reading any file of your user, and `readOnlyPaths` is not applied to it (it is to the Claude roles).
+  Codex's per-path read rules need its elevated Windows sandbox, which the factory does not set up. A codex role runs
+  only with `"allowUnconfinedReads": true` in its own settings; without it the config is refused, naming the role
+  (`poll` skips that project and continues). The setting is refused on Claude roles. **Breaking:** an existing codex
+  config must add it. Do not opt in on a machine whose files must stay private from the issues and patches it reviews.
 - Before `run` or `poll` starts, the factory checks that `codex` is on `PATH` and logged in (`codex login status`).
   If not, nothing starts, and the message names the roles and the fix (`npm i -g @openai/codex`, `codex login`).
 - Codex reports no price, so its calls add nothing to the estimated cost or the per-task budget.
