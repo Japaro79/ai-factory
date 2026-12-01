@@ -223,4 +223,77 @@ describe("factory config hardening", () => {
     // The fallback height is 24 rows when the terminal reports none.
     expect(frame.split("\n").length).toBeLessThanOrEqual(24);
   });
+  describe("a key acts on the screen and selection the key before it left, and a y only on a painted prompt", () => {
+    const BACKTAB = "\u001B[Z";
+    const TAB = "\t";
+
+    it("never opens or runs an agent action behind another screen", async () => {
+      const cases: [string, (stdin: { write: (data: string) => void }) => void][] = [
+        ["shift-tab then Enter in one chunk", (stdin) => stdin.write(`${BACKTAB}${ENTER}`)],
+        ["2 then Enter in one tick", (stdin) => (stdin.write("2"), stdin.write(ENTER))],
+        ["Tab then Enter in one tick", (stdin) => (stdin.write(TAB), stdin.write(ENTER))],
+      ];
+      for (const [name, send] of cases) {
+        const actions = bindActions(env);
+        const preview = vi.spyOn(actions, "preview");
+        const run = vi.spyOn(actions, "run");
+        const app = open(actions);
+        await app.frame(has("> claude-code"));
+        send(app.stdin);
+        await new Promise((r) => setTimeout(r, 100));
+        app.stdin.write(ENTER);
+        await new Promise((r) => setTimeout(r, 50));
+        app.stdin.write("y");
+        await new Promise((r) => setTimeout(r, 100));
+        expect(preview, name).not.toHaveBeenCalled();
+        expect(run, name).not.toHaveBeenCalled();
+        expect(await tree(home), name).toEqual([]);
+        cleanup();
+      }
+    });
+
+    it("opens the actions of the agent a Down in the same chunk selected", async () => {
+      const app = open();
+      await app.frame(has("> claude-code"));
+      app.stdin.write(`${DOWN}${ENTER}`);
+      const frame = await app.frame(has("choose an action"));
+      expect(frame).toContain("codex: choose an action");
+    });
+
+    const readyActions = (): TuiActions => ({
+      ...bindActions(env),
+      preview: async () => ({ code: 0, lines: [] }),
+      run: vi.fn(async () => ({ code: 0, lines: [{ text: "done", error: false }] })),
+    });
+
+    it("ignores a y that arrives before the preview prompt is painted, and never queues it", async () => {
+      const actions = readyActions();
+      const app = open(actions);
+      await app.frame(has("> claude-code"));
+      app.stdin.write(ENTER);
+      await app.frame(has("> install"));
+      app.stdin.write(ENTER);
+      for (let i = 0; i < 4; i++) await Promise.resolve();
+      expect(app.lastFrame()).not.toContain("Press y to run it");
+      app.stdin.write("y");
+      await app.frame(has("Press y to run it"));
+      await new Promise((r) => setTimeout(r, 100));
+      expect(actions.run).not.toHaveBeenCalled();
+      expect(app.lastFrame()).toContain("Press y to run it");
+    });
+
+    it("runs a confirmed action exactly once when the prompt is painted", async () => {
+      const actions = readyActions();
+      const app = open(actions);
+      await app.frame(has("> claude-code"));
+      app.stdin.write(ENTER);
+      await app.frame(has("> install"));
+      app.stdin.write(ENTER);
+      await app.frame(has("Press y to run it"));
+      app.stdin.write("y");
+      await app.frame(has("Ran: factory setup install --agent claude-code"));
+      await new Promise((r) => setTimeout(r, 100));
+      expect(actions.run).toHaveBeenCalledTimes(1);
+    });
+  });
 });

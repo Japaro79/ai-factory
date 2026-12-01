@@ -405,4 +405,80 @@ describe("factory config Models screen", () => {
     expect(flat).toContain("unsetvariableLEAK_MARKER_UNSET");
     expect(flat).toContain("notavalidconfig");
   });
+  describe("a key acts on the selection the key before it left, and a y only on a painted prompt", () => {
+    const openModels = async () => {
+      const app = open();
+      await app.frame(has("> claude-code"));
+      app.stdin.write("2");
+      await app.frame(has("> crossfire-a"));
+      return app;
+    };
+
+    it("moves one row per Down of one chunk", async () => {
+      const two = await openModels();
+      two.stdin.write(`${DOWN}${DOWN}`);
+      await two.frame(has("> crossfire-fixer"));
+      cleanup();
+      const three = await openModels();
+      three.stdin.write(`${DOWN}${DOWN}${DOWN}`);
+      await three.frame(has("> factory-builder"));
+    });
+
+    it("opens the editor of the row and the column the keys before the Enter selected", async () => {
+      const row = await openModels();
+      row.stdin.write(`${DOWN}${ENTER}`);
+      await row.frame(has("Model for crossfire-b on claude-code"));
+      cleanup();
+      const column = await openModels();
+      column.stdin.write(`${RIGHT}${ENTER}`);
+      await column.frame(has("Model for crossfire-a on opencode"));
+    });
+
+    it("never saves on a y that arrives before the preview prompt was painted", async () => {
+      await seed();
+      const actions = bindActions(env);
+      const original = actions.saveModel;
+      const app = open(actions);
+      const prompts: boolean[] = [];
+      vi.spyOn(actions, "saveModel").mockImplementation((...args) => {
+        prompts.push(app.frames.some((frame) => frame.includes("Press y to save it")));
+        return original(...args);
+      });
+      await selectCell(app, "factory-builder", 0);
+      await app.frame(has("[opus]"));
+      app.stdin.write(ENTER);
+      await app.frame(has("current: opus"));
+      app.stdin.write("haiku");
+      await app.frame(has("haiku_"));
+      app.stdin.write(ENTER);
+      // A y on every turn of the event loop, until the one that saves.
+      const deadline = Date.now() + 5000;
+      while (!prompts.length && Date.now() < deadline) {
+        app.stdin.write("y");
+        await new Promise((r) => setImmediate(r));
+      }
+      await new Promise((r) => setTimeout(r, 100));
+      expect(prompts).toEqual([true]);
+    });
+
+    it("saves exactly once on a single y after the prompt is painted", async () => {
+      await seed();
+      const actions = bindActions(env);
+      const save = vi.spyOn(actions, "saveModel");
+      const app = open(actions);
+      await selectCell(app, "factory-builder", 0);
+      await app.frame(has("[opus]"));
+      app.stdin.write(ENTER);
+      await app.frame(has("current: opus"));
+      app.stdin.write("haiku");
+      await app.frame(has("haiku_"));
+      app.stdin.write(ENTER);
+      await app.frame(has("Press y to save it"));
+      app.stdin.write("y");
+      await app.frame(has("(undo: factory setup restore"));
+      await new Promise((r) => setTimeout(r, 100));
+      expect(save).toHaveBeenCalledTimes(1);
+      expect(await readdir(join(root, "backups"))).toHaveLength(1);
+    });
+  });
 });
