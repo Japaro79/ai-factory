@@ -2,7 +2,7 @@ import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { runProcess } from "../../src/adapters/commandRunner.ts";
+import { pathEntryFolders, runProcess } from "../../src/adapters/commandRunner.ts";
 import { resolveOnPath, runCommand } from "../../src/harness/claudeMcp.ts";
 
 /**
@@ -133,7 +133,32 @@ describe("resolving a command on PATH", () => {
     expect(await resolveOnPath("claude", { PATH: `"${unc}"` }, "win32")).toBe(await resolveOnPath("claude", { PATH: unc }, "win32"));
   });
 
-  it.runIf(process.platform !== "win32")("does not strip quotes on POSIX, where they are legal path characters", async () => {
+  it("never trusts a quoted drive-rooted PATH entry, which follows the current drive", async () => {
+    expect(pathEntryFolders('"\\x\\bin";"/x/bin";"\\"', "win32")).toEqual([]);
+    expect(pathEntryFolders('"C:\\x\\bin";"d:/x";"\\\\host\\share\\bin";"\\\\?\\C:\\bin"', "win32")).toEqual([
+      "C:\\x\\bin",
+      "d:/x",
+      "\\\\host\\share\\bin",
+      "\\\\?\\C:\\bin",
+    ]);
+    if (process.platform !== "win32") return;
+    await writeFile(join(root, "bin", "claude.cmd"), "@echo off\r\n");
+    // From a folder on the same drive the folder without its drive exists, so a lookup that trusted it would find the file.
+    const rooted = join(root, "bin").slice(2);
+    const originalCwd = process.cwd();
+    process.chdir(root);
+    try {
+      expect(await resolveOnPath("claude", { PATH: rooted }, "win32")).toBe(join(rooted, "claude.cmd"));
+      expect(await resolveOnPath("claude", { PATH: `"${rooted}"` }, "win32")).toBeUndefined();
+      expect(await resolveOnPath("claude", { PATH: `"${rooted.replace(/\\/g, "/")}"` }, "win32")).toBeUndefined();
+    } finally {
+      process.chdir(originalCwd);
+    }
+  });
+
+  it("does not strip quotes on POSIX, where they are legal path characters", async () => {
+    expect(pathEntryFolders('/q/"a"/b:"/x":/y', "linux")).toEqual(['/q/"a"/b', "/y"]);
+    if (process.platform === "win32") return;
     await mkdir(join(root, '"q"'));
     await writeFile(join(root, '"q"', "claude"), "");
     expect(await resolveOnPath("claude", { PATH: join(root, '"q"') }, "linux")).toBe(join(root, '"q"', "claude"));
