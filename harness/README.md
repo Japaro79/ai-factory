@@ -64,13 +64,13 @@ factory setup sync                       # refresh only the agents already insta
 factory setup uninstall [--dry-run]      # remove the harness from the agents that have it; or --agent codex
 factory setup doctor                     # read-only health check; --json for a machine-readable report
 factory setup restore <backup id>        # undo, with the id printed by install, sync or uninstall
-factory config                           # the same install, sync, uninstall, subagent models and doctor in a terminal UI
+factory config                           # the same install, sync, uninstall, subagent models, Checkpoint switch and doctor in a terminal UI
 ```
 
 `factory config` (a terminal only) lists the agents with their state and the stored preset and style. Enter on an agent
 shows its actions; Enter on an action shows the `--dry-run` output, and only `y` runs it for real, printing the same
 backup id and `factory setup restore <id>` line. Tab or `1`-`5` switch screens (Health shows the `setup doctor` lines,
-`r` refreshes; Checkpoint and Projects are coming soon), arrows or `j`/`k` move, `q` or Esc go back or quit. Long
+`r` refreshes; Projects is coming soon), arrows or `j`/`k` move, `q` or Esc go back or quit. Long
 output is cut to the terminal height with a `… N more lines` line, so the prompt stays visible. Without a terminal it
 prints `factory config needs an interactive terminal; use the factory commands instead.` and exits 1.
 
@@ -87,6 +87,15 @@ registered project, Claude when none is named. That view is read-only: there is 
 `<role>.provider` and `<role>.model` in the project config file it shows. A config that cannot be loaded is
 reported by project, file and kind of problem (cannot be read, not valid JSON, unset variable, not a valid config),
 never with text from the file.
+
+The Checkpoint screen shows what `factory check mode status` prints (the effective mode and what decided it) and the
+raw value of each switch: the global one in `~/.ai-factory/check.json` and the one of the repository `factory config` was
+started in (its git root; the file is `factory-check/mode` in the git directory). Enter on a switch previews it with the
+effective mode that would result (an explicit off anywhere wins); only `y` writes it, through the same store functions as
+`factory check mode on|off --scope global|repo`, so the files are byte-identical. Unlike the command, the screen takes a
+backup of the file first and prints its `factory setup restore <id>` line; that restores the git-directory file too (or
+removes it when it did not exist), since a backup records the exact path. `factory check mode` itself still takes no
+backup. Outside a git repository only the global switch is offered.
 
 `sync` finds the agents that already have the harness by our own markers (an `ai-factory` block in the instruction
 file, or our Antigravity rule files) and never installs into a new one.

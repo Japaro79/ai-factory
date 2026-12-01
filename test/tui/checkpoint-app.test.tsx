@@ -1,0 +1,387 @@
+import { execFileSync } from "node:child_process";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
+import { join, relative, resolve } from "node:path";
+import { cleanup, render } from "ink-testing-library";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ProjectRegistry } from "../../src/adapters/projectRegistry.ts";
+import { checkCommand } from "../../src/checkpoint/cli.ts";
+import { CheckStore } from "../../src/checkpoint/store.ts";
+import { Backups } from "../../src/harness/backups.ts";
+import { ConfigApp } from "../../src/tui/ConfigApp.tsx";
+import { checkChoices, loadCheckpoint, previewCheckpoint, saveCheckpoint } from "../../src/tui/checkpointState.ts";
+import { initialModel, reduce, type Model } from "../../src/tui/navigation.ts";
+import { bindActions, type TuiActions, type TuiEnv } from "../../src/tui/state.ts";
+
+const DOWN = "\u001B[B";
+const ENTER = "\r";
+
+let root: string;
+let repo: string;
+let env: TuiEnv;
+const checkFile = () => join(root, "check.json");
+const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
+
+async function makeRepo(name: string): Promise<string> {
+  const dir = join(root, name);
+  await mkdir(dir, { recursive: true });
+  git(dir, "init", "-q", "-b", "main");
+  return dir;
+}
+const repoFile = (dir: string, settings: string) => join(new CheckStore(dir, settings).dir, "mode");
+const read = (path: string) => readFile(path, "utf8").catch(() => undefined);
+
+beforeEach(async () => {
+  root = await mkdtemp(join(tmpdir(), "factory-tui-checkpoint-"));
+  // Never the real home: every write of these tests goes under the temp folder.
+  expect(resolve(root)).not.toBe(resolve(homedir()));
+  repo = await makeRepo("repo");
+  env = {
+    home: join(root, "home"),
+    backups: new Backups(join(root, "backups")),
+    planOptions: { factoryHome: join(root, "factory"), personalFile: join(root, "personal.md"), settingsFile: join(root, "harness.json") },
+    factoryHome: join(root, "factory"),
+    notesFile: join(root, "notes.db"),
+    nodeVersion: "v22.13.0",
+    hasCommand: async () => false,
+    projects: new ProjectRegistry(join(root, "projects.json")),
+    checkSettings: checkFile(),
+    cwd: repo,
+  };
+});
+afterEach(async () => {
+  cleanup();
+  await rm(root, { recursive: true, force: true });
+});
+
+async function tree(dir: string): Promise<string[]> {
+  const files: string[] = [];
+  const walk = async (d: string) => {
+    for (const e of await readdir(d, { withFileTypes: true }).catch(() => [])) {
+      const full = join(d, e.name);
+      if (e.isDirectory()) await walk(full);
+      else files.push(`${relative(dir, full).replace(/\\/g, "/")}:${await readFile(full, "utf8").then((t) => t.length)}`);
+    }
+  };
+  await walk(dir);
+  return files.sort();
+}
+
+async function frameWhere(lastFrame: () => string | undefined, check: (frame: string) => boolean): Promise<string> {
+  const deadline = Date.now() + 10_000;
+  for (;;) {
+    const frame = lastFrame() ?? "";
+    if (check(frame)) return frame;
+    if (Date.now() > deadline) throw new Error(`frame never matched:\n${frame}`);
+    await new Promise((r) => setTimeout(r, 20));
+  }
+}
+const has = (text: string) => (frame: string) => frame.includes(text);
+/** No whitespace at all: a long path wrapped anywhere (even inside it) still matches, whatever the temp folder length. */
+const squash = (text: string) => text.replace(/\s+/g, "");
+const hasWrapped = (text: string) => (frame: string) => squash(frame).includes(squash(text));
+const showsText = (frame: string, text: string) => expect(squash(frame)).toContain(squash(text));
+
+function open(actions: TuiActions = bindActions(env)) {
+  const app = render(<ConfigApp actions={actions} />);
+  const frame = (check: (frame: string) => boolean) => frameWhere(app.lastFrame, check);
+  return { ...app, frame };
+}
+
+/** Opens the Checkpoint screen and moves to the choice at `row` (0 global on, 1 global off, 2 repository on, 3 repository off). */
+async function selectChoice(app: ReturnType<typeof open>, row: number) {
+  await app.frame(has("> claude-code"));
+  app.stdin.write("3");
+  await app.frame(has("Switch on globally"));
+  for (let i = 0; i < row; i++) {
+    app.stdin.write(DOWN);
+    await new Promise((r) => setTimeout(r, 30));
+  }
+}
+
+describe("Checkpoint state", () => {
+  it("shows the effective mode, its source and both values, an explicit off winning over an on", async () => {
+    expect((await loadCheckpoint(env)).mode).toEqual({ on: true, decidedBy: "default" });
+    const cases: [string | undefined, string | undefined, boolean, string][] = [
+      ["on", undefined, true, "global"],
+      [undefined, "on", true, "repo"],
+      ["off", "on", false, "global"],
+      ["on", "off", false, "repo"],
+      ["off", "off", false, "repo"],
+    ];
+    for (const [global, repoValue, on, decidedBy] of cases) {
+      await rm(checkFile(), { force: true });
+      if (global) await writeFile(checkFile(), JSON.stringify({ mode: global, keep: 1 }));
+      const store = new CheckStore(repo, checkFile());
+      await rm(store.dir, { recursive: true, force: true });
+      if (repoValue) await store.setMode(repoValue as "on" | "off", "repo");
+      const status = await loadCheckpoint(env);
+      expect([status.global, status.repo, status.mode.on, status.mode.decidedBy]).toEqual([global, repoValue, on, decidedBy]);
+      expect(status.repoFile).toBe(repoFile(repo, checkFile()));
+      // The same answer as `factory check mode status`.
+      const cli = await checkCommand({ action: "mode", arg: "status", cwd: repo }, { settings: checkFile() });
+      expect(cli.output).toBe(`Checkpoint: ${on ? "on" : "off"} (decided by ${decidedBy})`);
+    }
+  });
+
+  it("offers only the global switch outside a repository, and reads the same global file", async () => {
+    const plain = join(root, "plain");
+    await mkdir(plain);
+    await writeFile(checkFile(), JSON.stringify({ mode: "off" }));
+    const status = await loadCheckpoint({ ...env, cwd: plain });
+    expect(status).toEqual({ mode: { on: false, decidedBy: "global" }, global: "off", globalFile: checkFile() });
+    expect(checkChoices(status)).toEqual([
+      { scope: "global", mode: "on" },
+      { scope: "global", mode: "off" },
+    ]);
+    await expect(previewCheckpoint({ ...env, cwd: plain }, { scope: "repo", mode: "on" })).rejects.toThrow("only the global switch is available");
+    const saved = await saveCheckpoint({ ...env, cwd: plain }, { scope: "global", mode: "on" });
+    expect(saved.code).toBe(0);
+    expect(JSON.parse((await read(checkFile()))!)).toEqual({ mode: "on" });
+  });
+
+  it("writes the very bytes `factory check mode on|off --scope` writes, keeping other keys of check.json", async () => {
+    for (const scope of ["global", "repo"] as const) {
+      for (const mode of ["on", "off"] as const) {
+        const cliRepo = await makeRepo(`cli-${scope}-${mode}`);
+        const uiRepo = await makeRepo(`ui-${scope}-${mode}`);
+        const cliSettings = join(root, `cli-${scope}-${mode}.json`);
+        const uiSettings = join(root, `ui-${scope}-${mode}.json`);
+        for (const file of [cliSettings, uiSettings]) await writeFile(file, '{"keep":{"a":1},"mode":"on"}\n');
+        await checkCommand({ action: "mode", arg: mode, cwd: cliRepo, scope }, { settings: cliSettings });
+        await saveCheckpoint({ ...env, cwd: uiRepo, checkSettings: uiSettings }, { scope, mode });
+        expect(await read(uiSettings)).toBe(await read(cliSettings));
+        if (scope === "global") expect(await read(uiSettings)).toBe(`${JSON.stringify({ keep: { a: 1 }, mode }, null, 2)}
+`);
+        expect(await read(repoFile(uiRepo, uiSettings))).toBe(await read(repoFile(cliRepo, cliSettings)));
+        if (scope === "repo") expect(await read(repoFile(uiRepo, uiSettings))).toBe(`${mode}\n`);
+      }
+    }
+  });
+
+  it("takes a backup of the file first, and factory setup restore's Backups puts it back (or removes the new file)", async () => {
+    await writeFile(checkFile(), '{"mode":"on"}\n');
+    const globalOut = await saveCheckpoint(env, { scope: "global", mode: "off" });
+    const globalId = globalOut.lines[0]!.text.match(/backup (\S+) \(undo: factory setup restore \1\)/)?.[1];
+    expect(globalId).toBeDefined();
+    expect(globalOut.lines[1]!.text).toBe("Checkpoint: off (decided by global)");
+    expect(JSON.parse((await read(checkFile()))!)).toEqual({ mode: "off" });
+    await env.backups.restore(globalId!);
+    expect(await read(checkFile())).toBe('{"mode":"on"}\n');
+
+    const file = repoFile(repo, checkFile());
+    expect(await read(file)).toBeUndefined();
+    const repoOut = await saveCheckpoint(env, { scope: "repo", mode: "off" });
+    const repoId = repoOut.lines[0]!.text.match(/backup (\S+) \(undo/)?.[1];
+    expect(await read(file)).toBe("off\n");
+    await env.backups.restore(repoId!);
+    expect(await read(file)).toBeUndefined();
+  });
+
+  it("previews the effective mode after the switch, without writing anything", async () => {
+    await writeFile(checkFile(), '{"mode":"off"}\n');
+    const before = await tree(root);
+    const preview = await previewCheckpoint(env, { scope: "repo", mode: "on" });
+    expect(preview).toMatchObject({ changed: true, file: repoFile(repo, checkFile()), after: { on: false, decidedBy: "global" } });
+    expect(preview.outcome.lines.map((l) => l.text)).toEqual([
+      "factory check mode on --scope repo: unset -> on",
+      "After: Checkpoint: off (decided by global)",
+    ]);
+    expect(await tree(root)).toEqual(before);
+    const same = await previewCheckpoint(env, { scope: "global", mode: "off" });
+    expect(same.changed).toBe(false);
+    expect(same.outcome.lines.at(-1)!.text).toBe("Nothing to change: the global switch is already off.");
+  });
+
+  it("keeps the selection inside the list when a reload shortens it", () => {
+    const status = { mode: { on: true, decidedBy: "default" as const }, globalFile: "g" };
+    const model: Model = { ...initialModel, screen: "checkpoint", checkRow: 3 };
+    expect(reduce(model, { type: "checkpointLoaded", checkpoint: { value: status } }).model.checkRow).toBe(1);
+    expect(reduce(model, { type: "checkpointLoaded", checkpoint: { error: "x" } }).model.checkRow).toBe(0);
+  });
+});
+
+describe("factory config Checkpoint screen", () => {
+  it("shows the mode, its source and the global and repository values, read-only", async () => {
+    await writeFile(checkFile(), '{"mode":"on"}\n');
+    await new CheckStore(repo, checkFile()).setMode("off", "repo");
+    const app = open();
+    await app.frame(has("> claude-code"));
+    app.stdin.write("3");
+    const frame = await app.frame(has("Switch off for this repository"));
+    expect(frame).toMatch(/\[3 Checkpoint\]/);
+    expect(frame).toContain("Checkpoint: off (decided by repo)");
+    expect(frame).toMatch(/Global:\s+on/);
+    expect(frame).toMatch(/Repository:\s+off/);
+    showsText(frame, `(${checkFile()})`);
+    showsText(frame, `(${repoFile(repo, checkFile())})`);
+    expect(frame).not.toContain("coming soon");
+  });
+
+  it("outside a repository says so and offers only the global switch", async () => {
+    const plain = join(root, "plain");
+    await mkdir(plain);
+    const app = open(bindActions({ ...env, cwd: plain }));
+    await app.frame(has("> claude-code"));
+    app.stdin.write("3");
+    const frame = await app.frame(has("Not inside a git repository"));
+    expect(frame).toContain("Switch off globally");
+    expect(frame).not.toContain("for this repository");
+  });
+
+  it("switches off for the repository after a preview and a plain y, writing what the command writes", async () => {
+    const app = open();
+    await selectChoice(app, 3);
+    await app.frame(has("> Switch off for this repository"));
+    app.stdin.write(ENTER);
+    const preview = await app.frame(has("Press y to switch it"));
+    expect(preview).toContain("factory check mode off --scope repo: unset -> off");
+    expect(preview).toContain("A backup is taken first; undo with factory setup restore <id>.");
+    showsText(preview, `File: ${repoFile(repo, checkFile())}`);
+    expect(await read(repoFile(repo, checkFile()))).toBeUndefined();
+    app.stdin.write("y");
+    const result = await app.frame(hasWrapped("(undo: factory setup restore"));
+    expect(result).toContain("Checkpoint: off (decided by repo)");
+    expect(await read(repoFile(repo, checkFile()))).toBe("off\n");
+    expect((await checkCommand({ action: "mode", arg: "status", cwd: repo }, { settings: checkFile() })).output).toBe("Checkpoint: off (decided by repo)");
+    app.stdin.write("x");
+    await app.frame(has("Checkpoint: off (decided by repo)"));
+    expect(await readdir(join(root, "backups"))).toHaveLength(1);
+  });
+
+  it("writes nothing on cancel, Esc, any other key or an unchanged value", async () => {
+    await writeFile(checkFile(), '{"mode":"on"}\n');
+    const before = await tree(root);
+    for (const cancel of ["n", "\u001B", DOWN, "x"]) {
+      const app = open();
+      await selectChoice(app, 1);
+      app.stdin.write(ENTER);
+      await app.frame(has("Press y to switch it"));
+      app.stdin.write(cancel);
+      await app.frame(has("Cancelled; nothing changed."));
+      cleanup();
+    }
+    const app = open();
+    await selectChoice(app, 0);
+    app.stdin.write(ENTER);
+    const same = await app.frame(has("Nothing to switch"));
+    expect(same).not.toContain("Press y");
+    app.stdin.write("y");
+    await app.frame(has("Cancelled; nothing changed."));
+    expect(await tree(root)).toEqual(before);
+    expect(await readdir(join(root, "backups")).catch(() => [])).toEqual([]);
+  });
+
+  it("takes Ctrl+Y, Alt+Y and ESC y for a cancel, and a plain y once the prompt is painted for the switch", async () => {
+    for (const modified of ["\u0019", "\u001By"]) {
+      const actions = bindActions(env);
+      const save = vi.spyOn(actions, "saveCheckpoint");
+      const app = open(actions);
+      await selectChoice(app, 1);
+      app.stdin.write(ENTER);
+      await app.frame(has("Press y to switch it"));
+      app.stdin.write(modified);
+      await app.frame(has("Cancelled; nothing changed."));
+      await new Promise((r) => setTimeout(r, 100));
+      expect(save).not.toHaveBeenCalled();
+      cleanup();
+    }
+    expect(await read(checkFile())).toBeUndefined();
+  });
+
+  it("acts on each key of one chunk in order: four Downs stop at the last switch, and a Down then y confirms nothing", async () => {
+    const actions = bindActions(env);
+    const save = vi.spyOn(actions, "saveCheckpoint");
+    const app = open(actions);
+    await app.frame(has("> claude-code"));
+    app.stdin.write("3");
+    await app.frame(has("Switch on globally"));
+    app.stdin.write(`${DOWN}${DOWN}${DOWN}${DOWN}`);
+    await app.frame(has("> Switch off for this repository"));
+    app.stdin.write(ENTER);
+    await app.frame(has("Press y to switch it"));
+    app.stdin.write(`${DOWN}y`);
+    const frame = await app.frame(has("Cancelled; nothing changed."));
+    await new Promise((r) => setTimeout(r, 100));
+    expect(save).not.toHaveBeenCalled();
+    expect(frame).not.toContain("Switched");
+    expect(await read(repoFile(repo, checkFile()))).toBeUndefined();
+    expect(await read(checkFile())).toBeUndefined();
+  });
+
+  it("never switches on a y that arrives before the preview prompt was painted", async () => {
+    const actions = bindActions(env);
+    const original = actions.saveCheckpoint;
+    const app = open(actions);
+    const prompts: boolean[] = [];
+    vi.spyOn(actions, "saveCheckpoint").mockImplementation((...args) => {
+      prompts.push(app.frames.some((frame) => frame.includes("Press y to switch it")));
+      return original(...args);
+    });
+    await selectChoice(app, 1);
+    app.stdin.write(ENTER);
+    // A y on every turn of the event loop, until the one that switches.
+    const deadline = Date.now() + 5000;
+    while (!prompts.length && Date.now() < deadline) {
+      app.stdin.write("y");
+      await new Promise((r) => setImmediate(r));
+    }
+    await new Promise((r) => setTimeout(r, 100));
+    expect(prompts).toEqual([true]);
+  });
+
+  it("two y presses in the same turn of the event loop switch once", async () => {
+    const actions = bindActions(env);
+    const save = vi.spyOn(actions, "saveCheckpoint");
+    const app = open(actions);
+    await selectChoice(app, 1);
+    app.stdin.write(ENTER);
+    await app.frame(has("Press y to switch it"));
+    app.stdin.write("y");
+    app.stdin.write("y");
+    await app.frame(hasWrapped("(undo: factory setup restore"));
+    await new Promise((r) => setTimeout(r, 100));
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(await readdir(join(root, "backups"))).toHaveLength(1);
+  });
+
+  it("a second y in the same chunk switches once", async () => {
+    const actions = bindActions(env);
+    const save = vi.spyOn(actions, "saveCheckpoint");
+    const app = open(actions);
+    await selectChoice(app, 1);
+    app.stdin.write(ENTER);
+    await app.frame(has("Press y to switch it"));
+    app.stdin.write(`y${DOWN}y`);
+    await app.frame(hasWrapped("(undo: factory setup restore"));
+    await new Promise((r) => setTimeout(r, 100));
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(await readdir(join(root, "backups"))).toHaveLength(1);
+  });
+
+  it("shows a failed read as a message, and a failed preview as a result", async () => {
+    const app = open({ ...bindActions(env), loadCheckpoint: async () => ({ error: "check.json is gone" }) });
+    await app.frame(has("> claude-code"));
+    app.stdin.write("3");
+    await app.frame(has("Could not read the Checkpoint status: check.json is gone"));
+    cleanup();
+
+    const failing = { ...bindActions(env), previewCheckpoint: async () => Promise.reject(new Error("git is gone")) };
+    const second = open(failing);
+    await selectChoice(second, 0);
+    second.stdin.write(ENTER);
+    await second.frame(has("Not switched (exit 1)"));
+    await second.frame(has("git is gone"));
+  });
+
+  it("keeps every file of these flows under the temp folder", async () => {
+    const app = open();
+    await selectChoice(app, 3);
+    app.stdin.write(ENTER);
+    await app.frame(has("Press y to switch it"));
+    app.stdin.write("y");
+    await app.frame(hasWrapped("(undo: factory setup restore"));
+    const status = await loadCheckpoint(env);
+    for (const file of [status.globalFile, status.repoFile!]) expect(relative(root, file).startsWith("..")).toBe(false);
+  });
+});
