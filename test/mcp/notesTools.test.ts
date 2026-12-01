@@ -284,16 +284,44 @@ describe("ai-factory-memory project id", () => {
     expect(context).toContain("Old clone decision");
   });
 
-  it("moves notes an older build saved under the old name when a later session starts", async () => {
-    notes.save({ project: "my-shop", type: "decision", title: "Old clone decision", content: "first" });
-    const cwd = await repo("My-Shop", "git@github.com:acme/shop.git");
+  it("finds notes an older build saved under the old name when that name is given, without moving them", async () => {
+    notes.save({ project: "shop", type: "decision", title: "Old clone decision", content: "first" });
+    const cwd = await repo("x/shop", "git@github.com:acme/shop.git");
     await connect({ cwd });
-    notes.save({ project: "my-shop", type: "other", title: "Late note", content: "saved by the previous build" });
+    notes.save({ project: "shop", type: "other", title: "Late note", content: "saved by the previous build" });
+
     const later = await connect({ cwd });
-    const context = text(await later.callTool({ name: "memory_context", arguments: {} }));
-    expect(context).toMatch(new RegExp(`Migrated 1 note\\(s\\) from "my-shop" to "${ID}" \\(backup: .*notes\\.db\\.bak-`));
+    expect(text(await later.callTool({ name: "memory_context", arguments: {} }))).not.toContain("Late note");
+    const found = text(await later.callTool({ name: "memory_search", arguments: { query: "previous build", project: "shop" } }));
+    expect(found).toContain("Late note");
+    expect(found).toContain('old name "shop"');
+    const context = text(await later.callTool({ name: "memory_context", arguments: { project: "shop" } }));
+    expect(context).toContain(`Project "${ID}".`);
     expect(context).toContain("Late note");
-    expect(text(await later.callTool({ name: "memory_search", arguments: { query: "previous build", project: "my-shop" } }))).toContain("Late note");
+    expect(context).toContain("Old clone decision");
+    // Writes never go to the old name, and the late row is still where it was.
+    expect(text(await later.callTool({ name: "memory_save", arguments: { title: "Named save", content: "to the id", type: "other", project: "shop" } }))).toContain(
+      `in project "${ID}"`,
+    );
+    expect(notes.list("shop").map((n) => n.title)).toEqual(["Late note"]);
+  });
+
+  it("keeps a session whose own id is the shared folder name on exactly its own notes", async () => {
+    const withRemote = await repo("x/shop", "git@github.com:acme/shop.git");
+    notes.save({ project: "shop", type: "decision", title: "Old clone decision", content: "first" });
+    await connect({ cwd: withRemote });
+    const noRemote = await connect({ cwd: await repo("y/shop") });
+    await noRemote.callTool({ name: "memory_save", arguments: { title: "Y own note", content: "belongs to y", type: "other" } });
+    await connect({ cwd: withRemote });
+
+    const context = text(await noRemote.callTool({ name: "memory_context", arguments: {} }));
+    expect(context).toContain('Project "shop".');
+    expect(context).toContain("Y own note");
+    expect(context).not.toContain("Old clone decision");
+    const explicit = text(await noRemote.callTool({ name: "memory_context", arguments: { project: "shop" } }));
+    expect(explicit).toContain("Y own note");
+    expect(explicit).not.toContain("Old clone decision");
+    expect(notes.list("shop").map((n) => n.title)).toEqual(["Y own note"]);
   });
 
   it("reports topic conflicts in the migration line", async () => {

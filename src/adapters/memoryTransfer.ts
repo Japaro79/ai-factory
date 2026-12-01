@@ -54,7 +54,7 @@ export async function memoryCommand(args: MemoryCommandArgs, io: MemoryCommandIo
 async function exportCommand(args: MemoryCommandArgs, io: MemoryCommandIo): Promise<number> {
   const { notes, lessons } = args.open();
   try {
-    const project = args.project === undefined ? undefined : notes.resolveProject(args.project);
+    const project = args.project === undefined ? undefined : notes.readableProjects(args.project);
     const exportedNotes = notes.list(project);
     const exportedLessons = await lessons.list();
     const lines = [
