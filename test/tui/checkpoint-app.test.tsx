@@ -18,6 +18,7 @@ const ENTER = "\r";
 
 let root: string;
 let repo: string;
+let registry: ProjectRegistry;
 let env: TuiEnv;
 const checkFile = () => join(root, "check.json");
 const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
@@ -44,7 +45,7 @@ beforeEach(async () => {
     notesFile: join(root, "notes.db"),
     nodeVersion: "v22.13.0",
     hasCommand: async () => false,
-    projects: new ProjectRegistry(join(root, "projects.json")),
+    projects: (registry = new ProjectRegistry(join(root, "projects.json"))),
     checkSettings: checkFile(),
     cwd: repo,
   };
@@ -198,6 +199,8 @@ describe("Checkpoint state", () => {
     const model: Model = { ...initialModel, screen: "checkpoint", checkRow: 3 };
     expect(reduce(model, { type: "checkpointLoaded", checkpoint: { value: status } }).model.checkRow).toBe(1);
     expect(reduce(model, { type: "checkpointLoaded", checkpoint: { error: "x" } }).model.checkRow).toBe(0);
+    const projects = { registry: "r", projects: [{ name: "a", configPath: "c" }] };
+    expect(reduce({ ...model, projectRow: 5 }, { type: "projectsLoaded", projects: { value: projects } }).model.projectRow).toBe(0);
   });
 });
 
@@ -383,5 +386,133 @@ describe("factory config Checkpoint screen", () => {
     await app.frame(hasWrapped("(undo: factory setup restore"));
     const status = await loadCheckpoint(env);
     for (const file of [status.globalFile, status.repoFile!]) expect(relative(root, file).startsWith("..")).toBe(false);
+  });
+});
+
+describe("factory config Projects screen", () => {
+  const example = async () => JSON.parse(await readFile("examples/project.json", "utf8"));
+  async function register(name: string, mutate?: (config: Record<string, any>) => void): Promise<string> {
+    const dir = join(root, name);
+    await mkdir(join(dir, ".factory"), { recursive: true });
+    const config = await example();
+    mutate?.(config);
+    const configPath = join(dir, ".factory", "project.json");
+    await writeFile(configPath, JSON.stringify(config));
+    await registry.add({ repoPath: dir, configPath });
+    return configPath;
+  }
+
+  it("lists the registered projects and the config of the selected one, read-only, with its file and the command that changes it", async () => {
+    const first = await register("alpha");
+    const second = await register("beta", (c) => (c.reviewers.code = { provider: "codex", model: "gpt-5.5" }));
+    const before = [await read(first), await read(second), await read(join(root, "projects.json"))];
+    const app = open();
+    await app.frame(has("> claude-code"));
+    app.stdin.write("4");
+    let frame = await app.frame(has("> alpha"));
+    expect(frame).toMatch(/\[4 Projects\]/);
+    expect(frame).toContain("  beta");
+    showsText(frame, `Projects (${join(root, "projects.json")}), read-only`);
+    showsText(frame, `Config file: ${first}`);
+    expect(frame).toMatch(/target: .+ \(main\), stack /);
+    expect(frame).toMatch(/specWriter\s+claude/);
+    showsText(frame, `edit ${first} by hand, or rewrite it with: factory init --repo <repo> --force`);
+    app.stdin.write("j");
+    frame = await app.frame(has("> beta"));
+    showsText(frame, `Config file: ${second}`);
+    expect(frame).toMatch(/reviewers\.code\s+codex\s+gpt-5\.5/);
+    expect(frame).not.toContain("coming soon");
+    expect([await read(first), await read(second), await read(join(root, "projects.json"))]).toEqual(before);
+  });
+
+  it("one project whose config cannot be loaded does not hide the others, and no file text reaches the screen", async () => {
+    await register("alpha");
+    const brokenDir = join(root, "broken");
+    await mkdir(brokenDir);
+    const brokenPath = join(brokenDir, "project.json");
+    await writeFile(brokenPath, '{"token": sk-live-SECRET123, oops}');
+    await registry.add({ repoPath: brokenDir, configPath: brokenPath });
+    const invalidDir = join(root, "invalid");
+    await mkdir(invalidDir);
+    const invalidPath = join(invalidDir, "project.json");
+    await writeFile(invalidPath, '{"target": {"repoPath": "sk-live-SECRET123"}}');
+    await registry.add({ repoPath: invalidDir, configPath: invalidPath });
+    await register("omega");
+
+    const app = open();
+    await app.frame(has("> claude-code"));
+    app.stdin.write("4");
+    let frame = await app.frame(has("> alpha"));
+    expect(frame).toContain("  broken  (config problem)");
+    expect(frame).toContain("  invalid  (config problem)");
+    expect(frame).toContain("  omega");
+    app.stdin.write("j");
+    frame = await app.frame(has("> broken"));
+    expect(squash(frame)).toContain(squash("the config is not valid JSON."));
+    app.stdin.write("j");
+    frame = await app.frame(has("> invalid"));
+    expect(squash(frame)).toContain(squash("the config is not a valid config."));
+    app.stdin.write("j");
+    frame = await app.frame(has("> omega"));
+    expect(frame).toMatch(/specWriter\s+claude/);
+    expect(squash(frame)).not.toContain("SECRET123");
+    expect(squash(frame)).not.toContain("oops");
+  });
+
+  it("reports an unreadable or invalid registry by kind, never echoing its content", async () => {
+    const file = join(root, "projects.json");
+    await writeFile(file, '{"projects": [ sk-live-SECRET123');
+    let app = open();
+    await app.frame(has("> claude-code"));
+    app.stdin.write("4");
+    let frame = await app.frame(has("Could not read the registered projects"));
+    expect(squash(frame)).toContain(squash(`${file} is not valid JSON.`));
+    expect(squash(frame)).not.toContain("SECRET123");
+    cleanup();
+
+    await writeFile(file, '{"projects": "sk-live-SECRET123"}');
+    app = open();
+    await app.frame(has("> claude-code"));
+    app.stdin.write("4");
+    frame = await app.frame(has("Could not read the registered projects"));
+    expect(squash(frame)).toContain(squash(`${file} is not a valid registry.`));
+    expect(squash(frame)).not.toContain("SECRET123");
+    cleanup();
+
+    await rm(file, { force: true });
+    await mkdir(file);
+    app = open();
+    await app.frame(has("> claude-code"));
+    app.stdin.write("4");
+    frame = await app.frame(has("Could not read the registered projects"));
+    expect(squash(frame)).toContain(squash(`${file} cannot be read (`));
+  });
+
+  it("says so when nothing is registered, and shows a rejected load as a message", async () => {
+    let app = open();
+    await app.frame(has("> claude-code"));
+    app.stdin.write("4");
+    await app.frame(has("No registered projects. Register one with: factory add --repo <path>"));
+    cleanup();
+    app = open({ ...bindActions(env), loadProjects: () => Promise.reject(new Error("registry exploded")) });
+    await app.frame(has("> claude-code"));
+    app.stdin.write("4");
+    await app.frame(has("Could not read the registered projects: registry exploded"));
+  });
+
+  it("scrolls a long list around the selection and keeps the hints on screen", async () => {
+    for (let i = 0; i < 30; i++) await register(`proj-${String(i).padStart(2, "0")}`);
+    const app = open();
+    await app.frame(has("> claude-code"));
+    app.stdin.write("4");
+    await app.frame(has("> proj-00"));
+    for (let i = 0; i < 25; i++) {
+      app.stdin.write("j");
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    const frame = await app.frame(has("> proj-25"));
+    expect(frame).not.toContain("proj-00");
+    expect(frame).toMatch(/Projects \d+-\d+ of 30\./);
+    expect(frame).toContain("Up/Down or j/k pick a project");
   });
 });

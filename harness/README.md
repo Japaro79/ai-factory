@@ -64,13 +64,13 @@ factory setup sync                       # refresh only the agents already insta
 factory setup uninstall [--dry-run]      # remove the harness from the agents that have it; or --agent codex
 factory setup doctor                     # read-only health check; --json for a machine-readable report
 factory setup restore <backup id>        # undo, with the id printed by install, sync or uninstall
-factory config                           # the same install, sync, uninstall, subagent models, Checkpoint switch and doctor in a terminal UI
+factory config                           # the same install, sync, uninstall, subagent models, Checkpoint switch, projects and doctor in a terminal UI
 ```
 
 `factory config` (a terminal only) lists the agents with their state and the stored preset and style. Enter on an agent
 shows its actions; Enter on an action shows the `--dry-run` output, and only `y` runs it for real, printing the same
 backup id and `factory setup restore <id>` line. Tab or `1`-`5` switch screens (Health shows the `setup doctor` lines,
-`r` refreshes; Projects is coming soon), arrows or `j`/`k` move, `q` or Esc go back or quit. Long
+`r` refreshes), arrows or `j`/`k` move, `q` or Esc go back or quit. Long
 output is cut to the terminal height with a `… N more lines` line, so the prompt stays visible. Without a terminal it
 prints `factory config needs an interactive terminal; use the factory commands instead.` and exits 1.
 
@@ -96,6 +96,12 @@ effective mode that would result (an explicit off anywhere wins); only `y` write
 backup of the file first and prints its `factory setup restore <id>` line; that restores the git-directory file too (or
 removes it when it did not exist), since a backup records the exact path. `factory check mode` itself still takes no
 backup. Outside a git repository only the global switch is offered.
+
+The Projects screen lists the registered projects (the registry behind `factory projects`) and, for the selected one,
+its config file, repository, target, checks, limits and the AI per role, read through the same config loader. It is
+read-only: edit the config file by hand, or rewrite it with `factory init --repo <repo> --force`. A registry or a config
+that cannot be read is reported by kind of problem only, never with text from the file, and one broken project does not
+hide the others.
 
 `sync` finds the agents that already have the harness by our own markers (an `ai-factory` block in the instruction
 file, or our Antigravity rule files) and never installs into a new one.

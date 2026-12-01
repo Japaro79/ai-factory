@@ -33,7 +33,7 @@ export interface TuiEnv {
   /** Runs `claude mcp add|remove`. Only the CLI passes the real runner; absent means nothing external runs. */
   runCommand?: CommandRunner;
   /** The registered projects, as `factory projects` lists them; absent means none. */
-  projects?: { list(): Promise<ProjectEntry[]> };
+  projects?: { list(): Promise<ProjectEntry[]>; file?: string };
   /** The global Checkpoint settings file (check.json); defaults to ~/.ai-factory/check.json. */
   checkSettings?: string;
   /** The directory `factory config` started in, whose git root is the repository of the Checkpoint switch. */
@@ -266,7 +266,10 @@ export interface RoleAi {
 /** One registered project and its roles, or why its config could not be read. */
 export interface ProjectRoles {
   name: string;
+  repoPath?: string;
   configPath: string;
+  /** A few settings of the loaded config: the target repository, the checks and the limits; never raw file text. */
+  summary?: string[];
   roles?: RoleAi[];
   error?: string;
 }
@@ -287,14 +290,37 @@ function configProblem(name: string, configPath: string, error: unknown): string
 }
 
 /**
+ * The registered projects; a registry that cannot be read or is not the expected shape is reported by kind only (a parse
+ * message can quote the file), and an entry without a name and a config path is skipped, so no text from the file shows.
+ */
+async function listProjects(env: TuiEnv): Promise<ProjectEntry[]> {
+  const file = env.projects?.file ?? "the project registry";
+  let projects: unknown;
+  try {
+    projects = (await env.projects?.list()) ?? [];
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | undefined)?.code;
+    if (typeof code === "string") throw new Error(`${file} cannot be read (${code}).`);
+    throw error instanceof SyntaxError ? new Error(`${file} is not valid JSON.`) : error;
+  }
+  if (!Array.isArray(projects)) throw new Error(`${file} is not a valid registry.`);
+  return projects.filter((p): p is ProjectEntry => typeof p?.name === "string" && typeof p?.configPath === "string");
+}
+
+/**
  * The provider and model of each factory role, per registered project, read through loadConfig (Claude when the config
  * names no provider). Read-only: there is no project-config writer, so the screen shows the file and the key to edit.
  */
-export async function loadRoles(env: TuiEnv): Promise<ProjectRoles[]> {
-  const projects = (await env.projects?.list()) ?? [];
+export const loadRoles = (env: TuiEnv): Promise<ProjectRoles[]> => readProjects(env, false);
+
+/** loadRoles plus each project's repository and a summary of its config, for the Projects screen. */
+export const loadProjectDetails = (env: TuiEnv): Promise<ProjectRoles[]> => readProjects(env, true);
+
+async function readProjects(env: TuiEnv, details: boolean): Promise<ProjectRoles[]> {
+  const projects = await listProjects(env);
   const result: ProjectRoles[] = [];
   for (const project of projects) {
-    const entry = { name: project.name, configPath: project.configPath };
+    const entry = { name: project.name, ...(details ? { repoPath: typeof project.repoPath === "string" ? project.repoPath : undefined } : {}), configPath: project.configPath };
     try {
       const config = await loadConfig(project.configPath);
       const role = (key: string, settings: { provider?: ProviderName; model?: string }): RoleAi => {
@@ -303,6 +329,13 @@ export async function loadRoles(env: TuiEnv): Promise<ProjectRoles[]> {
       };
       result.push({
         ...entry,
+        ...(details && {
+          summary: [
+            `target: ${config.target.githubRepo} (${config.target.baseBranch}), stack ${config.target.stack}`,
+            `checks: ${config.checks.commands.length} command(s), ${config.checks.timeoutMinutes} min each`,
+            `limits: ${config.limits.maxRounds} round(s), ${config.limits.maxCostUsd} USD`,
+          ],
+        }),
         roles: [
           role("specWriter", config.specWriter),
           role("builder", config.builder),
@@ -330,6 +363,8 @@ export interface TuiActions {
   previewModel(subagent: string, agent: AgentId, typed: string): Promise<ModelPreview>;
   saveModel(subagent: string, agent: AgentId, typed: string): Promise<Outcome>;
   loadRoles(): Promise<Loaded<ProjectRoles[]>>;
+  /** The registered projects with their configs, read-only; never rejects, and one bad project never hides the others. */
+  loadProjects(): Promise<Loaded<{ registry: string; projects: ProjectRoles[] }>>;
   loadCheckpoint(): Promise<Loaded<CheckpointStatus>>;
   previewCheckpoint(choice: CheckChoice): Promise<CheckpointPreview>;
   saveCheckpoint(choice: CheckChoice): Promise<Outcome>;
@@ -346,6 +381,7 @@ export const bindActions = (env: TuiEnv): TuiActions => ({
   previewModel: (subagent, agent, typed) => previewModel(env, subagent, agent, typed),
   saveModel: (subagent, agent, typed) => saveModel(env, subagent, agent, typed),
   loadRoles: () => settle(() => loadRoles(env)),
+  loadProjects: () => settle(async () => ({ registry: env.projects?.file ?? "the project registry", projects: await loadProjectDetails(env) })),
   loadCheckpoint: () => settle(() => loadCheckpoint(env)),
   previewCheckpoint: (choice) => previewCheckpoint(env, choice),
   saveCheckpoint: (choice) => saveCheckpoint(env, choice),

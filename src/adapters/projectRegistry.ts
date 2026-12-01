@@ -15,7 +15,7 @@ export interface ProjectEntry {
 
 /** Every project the factory manages, in one JSON file shared by the CLI, the plugin and the panel. */
 export class ProjectRegistry {
-  constructor(private readonly file: string = DEFAULT_REGISTRY) {}
+  constructor(readonly file: string = DEFAULT_REGISTRY) {}
 
   async list(): Promise<ProjectEntry[]> {
     try {

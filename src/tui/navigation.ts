@@ -6,15 +6,14 @@ import { checkChoices, type CheckChoice, type CheckpointPreview, type Checkpoint
 import { agentActions, type AgentAction, type AgentsOverview, type AgentStatus, type Loaded, type ModelPreview, type ModelsTable, type Outcome, type ProjectRoles, type Settings } from "./state.ts";
 
 /**
- * The screens of `factory config` and the pure navigation over them, with no Ink import. Projects is listed already so
- * the keys 1-5 stay stable; it shows "coming soon" until its screen lands.
+ * The screens of `factory config` and the pure navigation over them, with no Ink import. The keys 1-5 pick them.
  */
 
 export const SCREENS = [
   { id: "agents", label: "Agents", ready: true },
   { id: "models", label: "Models", ready: true },
   { id: "checkpoint", label: "Checkpoint", ready: true },
-  { id: "projects", label: "Projects", ready: false },
+  { id: "projects", label: "Projects", ready: true },
   { id: "health", label: "Health", ready: true },
 ] as const;
 
@@ -127,15 +126,22 @@ export interface Model {
   checkpoint?: Loaded<CheckpointStatus>;
   checkRow: number;
   checkView: CheckView;
+  projects?: Loaded<ProjectsData>;
+  projectRow: number;
   /** Whether the "Press y to ..." prompt of the ready preview now on a view has been written to the terminal. */
   painted: boolean;
 }
 
-export const initialModel: Model = { screen: "agents", selected: 0, view: { kind: "list" }, modelRow: 0, modelColumn: 0, modelsView: { kind: "list" }, checkRow: 0, checkView: { kind: "list" }, painted: false };
+export const initialModel: Model = { screen: "agents", selected: 0, view: { kind: "list" }, modelRow: 0, modelColumn: 0, modelsView: { kind: "list" }, checkRow: 0, checkView: { kind: "list" }, projectRow: 0, painted: false };
 
 /** The text both ready previews show; a write containing it is the proof that the prompt reached the terminal. */
 export const CONFIRM_MARKS = ["Press y to run it", "Press y to save it", "Press y to switch it"] as const;
 
+/** The registered projects with their configs, read-only. */
+export interface ProjectsData {
+  registry: string;
+  projects: ProjectRoles[];
+}
 
 export type Event =
   | { type: "key"; input: string; key: KeyInfo }
@@ -148,6 +154,7 @@ export type Event =
   | { type: "agentPreviewed"; agent: AgentId; action: AgentAction; outcome: Outcome }
   | { type: "agentFinished"; agent: AgentId; action: AgentAction; outcome: Outcome }
   | { type: "wrote" }
+  | { type: "projectsLoaded"; projects: Loaded<ProjectsData> }
   | { type: "checkpointLoaded"; checkpoint: Loaded<CheckpointStatus> }
   | { type: "checkpointPreviewed"; preview: CheckpointPreview }
   | { type: "checkpointFailed"; choice: CheckChoice; outcome: Outcome }
@@ -297,6 +304,11 @@ function onKey(model: Model, input: string, key: KeyInfo): Step {
     if (input === "p") return stay({ ...model, roles: undefined, modelsView: { kind: "roles" } });
   } else if (screen === "health" && input === "r") {
     return stay({ ...model, health: undefined });
+  } else if (screen === "projects") {
+    const list = model.projects?.value?.projects;
+    const step = stepForKey(input, key);
+    if (list && step) return stay({ ...model, projectRow: moveSelection(model.projectRow, step, list.length) });
+    if (input === "r") return stay({ ...model, projects: undefined });
   }
   return stay(model);
 }
@@ -336,6 +348,11 @@ export function reduce(model: Model, event: Event): Step {
       return stay({ ...model, modelsView: { kind: "preview", preview: event.preview, typed: event.typed }, painted: false });
     case "modelFailed":
       return stay({ ...model, modelsView: { kind: "result", subagent: event.subagent, agent: event.agent, outcome: event.outcome } });
+    case "projectsLoaded": {
+      // A reload can shorten the list; the row stays inside it.
+      const rows = event.projects.value?.projects.length ?? 0;
+      return stay({ ...model, projects: event.projects, projectRow: Math.min(model.projectRow, Math.max(0, rows - 1)) });
+    }
     case "checkpointLoaded": {
       const status = event.checkpoint.value;
       const rows = status ? checkChoices(status).length : 0;
