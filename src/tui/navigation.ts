@@ -35,3 +35,16 @@ export function stepForKey(input: string, key: { upArrow: boolean; downArrow: bo
   if (key.downArrow || input === "j") return 1;
   return 0;
 }
+
+/** The terminal height, with 24 rows when the terminal reports none (a pipe, a test). */
+export const terminalRows = (rows: number | undefined): number => (rows && rows > 0 ? rows : 24);
+
+/** How many output lines fit when a screen keeps `reserved` rows for its own text; never fewer than 3. */
+export const outputBudget = (rows: number, reserved: number): number => Math.max(3, rows - reserved);
+
+/** The first lines of a long output that fit in `max` rows, the last row saying how many more there are. */
+export function capLines<T>(lines: T[], max: number): { shown: T[]; hidden: number } {
+  if (lines.length <= max) return { shown: lines, hidden: 0 };
+  const shown = lines.slice(0, Math.max(1, max - 1));
+  return { shown, hidden: lines.length - shown.length };
+}
