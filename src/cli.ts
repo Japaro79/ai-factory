@@ -44,7 +44,7 @@ Usage:
   factory setup doctor [--agent a,b] [--json]  Read-only health check: Node, dependencies, each agent up to date,
                                               memory store, memory MCP in Claude Code, the factory launcher on PATH,
                                               git/gh/codegraph. Exit 1 on fail.
-  factory setup restore <backup id>           Undo a setup install, sync or uninstall from its backup.
+  factory setup restore <backup id>           Undo a setup install, sync or uninstall from its backup (one id per run).
   factory update [--check]                    Update this factory checkout: on a clean main, git pull --ff-only, npm ci
                                               (only when package.json or the lockfile changed), then setup sync.
                                               --check only reports commits behind origin/main.
@@ -264,7 +264,7 @@ async function main(): Promise<number> {
     const { configCommand } = await import("./tui/index.tsx");
     return configCommand();
   }
-  if (command === "setup") return setupCommand(positionals[1], positionals[2], values.agent, values["dry-run"] === true, values.json === true, values.style, values.preset);
+  if (command === "setup") return setupCommand(positionals[1], positionals[2], values.agent, values["dry-run"] === true, values.json === true, values.style, values.preset, positionals.slice(3));
 
   const registry = new ProjectRegistry();
   await recordFactoryHome();
@@ -421,6 +421,7 @@ async function setupCommand(
   json: boolean,
   style: string | undefined,
   preset: string | undefined,
+  extraIds: string[] = [],
 ): Promise<number> {
   // Only install takes --style and --preset; any other subcommand refuses them before doing anything.
   if (style !== undefined && (action === "sync" || action === "uninstall" || action === "doctor" || action === "restore")) {
@@ -456,6 +457,11 @@ async function setupCommand(
   if (action === "restore") {
     if (!arg) {
       console.error("setup restore needs a backup id (printed by setup install).");
+      return 1;
+    }
+    // Each id undoes one agent's step; extra ids are refused rather than silently ignored.
+    if (extraIds.length > 0) {
+      console.error("setup restore takes one backup id; run it once per id.");
       return 1;
     }
     for (const path of await backups.restore(arg)) console.log(`restored ${path}`);
