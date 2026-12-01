@@ -43,13 +43,16 @@ const RUNNABLE_EXTENSIONS = [".exe", ".cmd", ".bat"];
 /**
  * The file `command` names in the absolute PATH folders, or undefined when none has it. Unlike `where`, which looks in
  * the current folder first, it never reads the current folder: empty, `.` and other relative PATH entries are skipped,
- * so a `claude.cmd` planted in the working folder cannot run. On Windows each folder is tried, in PATH order, with the
+ * so a `claude.cmd` planted in the working folder cannot run. On Windows one pair of double quotes around an entry is stripped first, then each folder is tried, in PATH order, with the
  * PATHEXT extensions (default `.COM;.EXE;.BAT;.CMD`) the runner can start: .exe, .cmd and .bat.
  */
 export async function resolveOnPath(command: string, env: NodeJS.ProcessEnv, platform: NodeJS.Platform): Promise<string | undefined> {
   const windows = platform === "win32";
   const pathApi = windows ? win32 : posix;
-  const folders = ((windows ? (env.PATH ?? env.Path) : env.PATH) ?? "").split(pathApi.delimiter).filter((f) => f !== "" && pathApi.isAbsolute(f));
+  const folders = ((windows ? (env.PATH ?? env.Path) : env.PATH) ?? "")
+    .split(pathApi.delimiter)
+    .map((f) => (windows ? unquoteEntry(f) : f))
+    .filter((f) => f !== "" && pathApi.isAbsolute(f));
   const names = windows
     ? (env.PATHEXT ?? env.Pathext ?? ".COM;.EXE;.BAT;.CMD")
         .split(";")
@@ -64,6 +67,16 @@ export async function resolveOnPath(command: string, env: NodeJS.ProcessEnv, pla
     }
   }
   return undefined;
+}
+
+/**
+ * A Windows PATH entry may be wrapped in one pair of double quotes. Strips that pair; an entry that still has a quote
+ * (unbalanced, inside or doubled) becomes empty, which the lookup skips. Quotes are only special on Windows: on POSIX
+ * they are legal path characters, so the lookup does not call this there.
+ */
+function unquoteEntry(entry: string): string {
+  const inner = entry.length >= 2 && entry.startsWith('"') && entry.endsWith('"') ? entry.slice(1, -1) : entry;
+  return inner.includes('"') ? "" : inner;
 }
 
 /**

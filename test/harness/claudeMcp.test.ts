@@ -116,7 +116,31 @@ describe("resolving a command on PATH", () => {
     expect(await resolveOnPath("claude", {}, "win32")).toBeUndefined();
   });
 
-  it("follows PATH order and then PATHEXT order, skipping extensions it cannot run", async () => {
+  it("strips one pair of double quotes from a Windows PATH entry before checking it", async () => {
+    await writeFile(join(root, "bin", "claude.cmd"), "@echo off\r\n");
+    expect(await resolveOnPath("claude", { PATH: `"${join(root, "bin")}"` }, "win32")).toBe(join(root, "bin", "claude.cmd"));
+    expect(await resolveOnPath("claude", { PATH: `.;"${join(root, "bin")}";x` }, "win32")).toBe(join(root, "bin", "claude.cmd"));
+  });
+
+  it("keeps skipping unbalanced, empty, relative and doubly quoted entries after the quotes are stripped", async () => {
+    await writeFile(join(root, "bin", "claude.cmd"), "@echo off\r\n");
+    const bin = join(root, "bin");
+    for (const entry of [`"${bin}`, `${bin}"`, '""', '"cwd"', '".\\cwd"', `""${bin}""`, `"${bin}"x`, '"C:\\a"\\"b"']) {
+      expect(await resolveOnPath("claude", { PATH: entry }, "win32"), entry).toBeUndefined();
+    }
+    // A UNC entry is absolute with or without quotes, so quoting it changes nothing.
+    const unc = "\\\\factory-no-such-host\\share\\bin";
+    expect(await resolveOnPath("claude", { PATH: `"${unc}"` }, "win32")).toBe(await resolveOnPath("claude", { PATH: unc }, "win32"));
+  });
+
+  it.runIf(process.platform !== "win32")("does not strip quotes on POSIX, where they are legal path characters", async () => {
+    await mkdir(join(root, '"q"'));
+    await writeFile(join(root, '"q"', "claude"), "");
+    expect(await resolveOnPath("claude", { PATH: join(root, '"q"') }, "linux")).toBe(join(root, '"q"', "claude"));
+    expect(await resolveOnPath("claude", { PATH: `"${join(root, "bin")}"` }, "linux")).toBeUndefined();
+  });
+
+  it("follows PATH order and then PATHEXT order,skipping extensions it cannot run", async () => {
     await mkdir(join(root, "bin2"));
     await writeFile(join(root, "bin", "claude.ps1"), "");
     await writeFile(join(root, "bin2", "claude.bat"), "");
