@@ -121,6 +121,12 @@ block added to an instruction file goes after the blocks already there. With `mi
 applied, and a note says so. `uninstall` removes everything of ours whatever the preset, and `doctor` checks each agent
 against the stored preset.
 
+The preset is one setting for every agent, so `--preset` together with `--agent` is refused, before anything is
+written, when it would change the stored preset (run it without `--agent`); it is accepted when it equals the stored
+one (full when none is stored). If removing what a preset leaves out fails partway (a file that is locked, for
+example), that agent is reported as `stopped after removing what the preset leaves out` with its backup id and the
+`factory setup restore <id>` line, which brings every file back; the other agents carry on.
+
 `uninstall` acts on the same installed agents, backs up every file first, and removes only our content: the
 `ai-factory` rule blocks (an instruction file left with nothing else stays as an empty file), and our Antigravity rule
 files, skills, subagents, output styles (Mentor and Neutral) and OpenCode plugin while they are still identical to what
