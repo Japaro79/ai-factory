@@ -61,6 +61,10 @@ async function frameWhere(lastFrame: () => string | undefined, check: (frame: st
   }
 }
 const has = (text: string) => (frame: string) => frame.includes(text);
+/** Like `has`, but whitespace-blind: the 100-column test terminal may wrap the line anywhere, whatever the temp folder length. */
+const hasWrapped = (text: string) => (frame: string) => frame.replace(/\s+/g, "").includes(text.replace(/\s+/g, ""));
+/** The frame with the terminal's line wrapping undone. */
+const unwrapped = (frame: string) => frame.replace(/[ \t]*\n[ \t]*/g, " ");
 
 function open() {
   const onQuit = vi.fn();
@@ -103,7 +107,7 @@ describe("factory config screens", () => {
     app.stdin.write(ENTER);
     await app.frame(has("> install"));
     app.stdin.write(ENTER);
-    const frame = await app.frame(has("Press y to run it"));
+    const frame = unwrapped(await app.frame(has("Press y to run it")));
     expect(frame).toContain("factory setup install --agent codex --dry-run");
     expect(frame).toMatch(/codex: would write /);
     expect(await tree(home)).toEqual([]);
@@ -120,7 +124,7 @@ describe("factory config screens", () => {
     app.stdin.write(ENTER);
     await app.frame(has("Press y to run it"));
     app.stdin.write("y");
-    const frame = await app.frame(has("(undo: factory setup restore"));
+    const frame = unwrapped(await app.frame(hasWrapped("(undo: factory setup restore")));
     const match = frame.match(/codex: \d+ file\(s\) changed, backup (\S+) \(undo: factory setup restore (\S+)\)/);
     expect(match?.[2]).toBe(match?.[1]);
     expect(await tree(home)).not.toEqual([]);
@@ -158,7 +162,7 @@ describe("factory config screens", () => {
     await app.frame(has("[1 Agents]"));
     app.stdin.write(TAB);
     frame = await app.frame(has("[2 Models]"));
-    expect(frame).toContain("Models: coming soon.");
+    await app.frame(has("Subagent models"));
     app.stdin.write(TAB);
     await app.frame(has("[3 Checkpoint]"));
     app.stdin.write(TAB);

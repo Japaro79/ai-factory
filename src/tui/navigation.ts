@@ -1,11 +1,16 @@
+import type { AgentId } from "../harness/rules.ts";
+import type { AgentsView } from "./screens/AgentsScreen.tsx";
+import type { ModelsView } from "./screens/ModelsScreen.tsx";
+import { agentActions, type AgentAction, type AgentsOverview, type AgentStatus, type Loaded, type ModelPreview, type ModelsTable, type Outcome, type ProjectRoles, type Settings } from "./state.ts";
+
 /**
- * The screens of `factory config` and the pure navigation over them, with no Ink import. Models, Checkpoint and Projects
- * are listed already so the keys 1-5 stay stable; they show "coming soon" until their screens land.
+ * The screens of `factory config` and the pure navigation over them, with no Ink import. Checkpoint and Projects are
+ * listed already so the keys 1-5 stay stable; they show "coming soon" until their screens land.
  */
 
 export const SCREENS = [
   { id: "agents", label: "Agents", ready: true },
-  { id: "models", label: "Models", ready: false },
+  { id: "models", label: "Models", ready: true },
   { id: "checkpoint", label: "Checkpoint", ready: false },
   { id: "projects", label: "Projects", ready: false },
   { id: "health", label: "Health", ready: true },
@@ -36,6 +41,25 @@ export function stepForKey(input: string, key: { upArrow: boolean; downArrow: bo
   return 0;
 }
 
+/** The column step a key asks for: left and right arrows and h/l move by one, anything else does not move. */
+export function columnStepForKey(input: string, key: { leftArrow: boolean; rightArrow: boolean }): number {
+  if (key.leftArrow || input === "h") return -1;
+  if (key.rightArrow || input === "l") return 1;
+  return 0;
+}
+
+/** What typed text adds to an inline editor: the printable characters only, never control or escape characters. */
+export const printable = (input: string): string => input.replace(/[\u0000-\u001F\u007F]/g, "");
+
+/**
+ * One key in an inline editor that opens with its value selected: while selected, typing replaces the whole value and
+ * Backspace clears it; afterwards typing appends and Backspace deletes the last character.
+ */
+export function editValue(text: string, selected: boolean, key: { erase: true } | { typed: string }): { text: string; selected: false } {
+  if ("erase" in key) return { text: selected ? "" : text.slice(0, -1), selected: false };
+  return { text: (selected ? "" : text) + key.typed, selected: false };
+}
+
 /** The terminal height, with 24 rows when the terminal reports none (a pipe, a test). */
 export const terminalRows = (rows: number | undefined): number => (rows && rows > 0 ? rows : 24);
 
@@ -47,4 +71,222 @@ export function capLines<T>(lines: T[], max: number): { shown: T[]; hidden: numb
   if (lines.length <= max) return { shown: lines, hidden: 0 };
   const shown = lines.slice(0, Math.max(1, max - 1));
   return { shown, hidden: lines.length - shown.length };
+}
+
+/** The slice of a list that fits in `size` rows while keeping the selected row visible. */
+export function windowAround(length: number, selected: number, size: number): { start: number; end: number } {
+  if (length <= size) return { start: 0, end: length };
+  const start = Math.max(0, Math.min(length - size, selected - Math.floor(size / 2)));
+  return { start, end: start + size };
+}
+
+/**
+ * The keys and events of `factory config` as one pure model, with no Ink import. Everything a key is routed by (the
+ * screen, both views, every selection and the loaded data it needs) lives in one model that `reduce` replaces
+ * synchronously, so each key of a stdin chunk acts on the result of the key before it, never on a stale render.
+ */
+
+/** The fields of an Ink key press the model reads. */
+export interface KeyInfo {
+  upArrow: boolean;
+  downArrow: boolean;
+  leftArrow: boolean;
+  rightArrow: boolean;
+  return: boolean;
+  escape: boolean;
+  tab: boolean;
+  shift: boolean;
+  backspace: boolean;
+  delete: boolean;
+  ctrl: boolean;
+  meta: boolean;
+  super?: boolean;
+  hyper?: boolean;
+  eventType?: "press" | "repeat" | "release";
+}
+
+/** A confirmation is an unmodified y pressed once; Ctrl+y, Alt+y, ESC y and a key release are other keys, and cancel. */
+export const isConfirm = (input: string, key: KeyInfo): boolean =>
+  input === "y" && !key.ctrl && !key.meta && !key.super && !key.hyper && (key.eventType === undefined || key.eventType === "press");
+
+export interface Model {
+  screen: ScreenId;
+  agents?: AgentStatus[];
+  settings?: Settings;
+  agentsError?: string;
+  selected: number;
+  view: AgentsView;
+  health?: Outcome;
+  models?: Loaded<ModelsTable>;
+  roles?: Loaded<ProjectRoles[]>;
+  modelRow: number;
+  modelColumn: number;
+  modelsView: ModelsView;
+  /** Whether the "Press y to ..." prompt of the ready preview now on a view has been written to the terminal. */
+  painted: boolean;
+}
+
+export const initialModel: Model = { screen: "agents", selected: 0, view: { kind: "list" }, modelRow: 0, modelColumn: 0, modelsView: { kind: "list" }, painted: false };
+
+/** The text both ready previews show; a write containing it is the proof that the prompt reached the terminal. */
+export const CONFIRM_MARKS = ["Press y to run it", "Press y to save it"] as const;
+
+export type Event =
+  | { type: "key"; input: string; key: KeyInfo }
+  | { type: "painted" }
+  | { type: "agentsLoaded"; overview: AgentsOverview }
+  | { type: "agentsFailed"; error: string }
+  | { type: "healthLoaded"; health: Outcome }
+  | { type: "modelsLoaded"; models: Loaded<ModelsTable> }
+  | { type: "rolesLoaded"; roles: Loaded<ProjectRoles[]> }
+  | { type: "agentPreviewed"; agent: AgentId; action: AgentAction; outcome: Outcome }
+  | { type: "agentFinished"; agent: AgentId; action: AgentAction; outcome: Outcome }
+  | { type: "wrote" }
+  | { type: "modelPreviewed"; preview: ModelPreview; typed: string }
+  | { type: "modelFailed"; subagent: string; agent: AgentId; outcome: Outcome }
+  | { type: "modelSaved"; subagent: string; agent: AgentId; outcome: Outcome };
+
+/** What the container runs after a step: the only side effects of a key. */
+export type Effect =
+  | { kind: "quit" }
+  | { kind: "previewAgent"; agent: AgentId; action: AgentAction }
+  | { kind: "runAgent"; agent: AgentId; action: AgentAction }
+  | { kind: "previewModel"; subagent: string; agent: AgentId; text: string }
+  | { kind: "saveModel"; subagent: string; agent: AgentId; text: string };
+
+export interface Step {
+  model: Model;
+  effects: Effect[];
+}
+
+const stay = (model: Model, ...effects: Effect[]): Step => ({ model, effects });
+
+const previewAgent = (model: Model, agent: AgentId, action: AgentAction): Step =>
+  stay({ ...model, view: { kind: "busy", message: `Previewing factory setup ${action} --agent ${agent} --dry-run...` } }, { kind: "previewAgent", agent, action });
+
+/** The keys of the Models screen while it is not on its table; undefined when the table takes the key. */
+function modelsKey(model: Model, input: string, key: KeyInfo): Step | undefined {
+  const modelsView = model.modelsView;
+  const back = (notice?: string): Model => ({ ...model, modelsView: { kind: "list", notice } });
+  switch (modelsView.kind) {
+    case "list":
+      return undefined;
+    case "busy":
+      return stay(model);
+    case "roles":
+      return stay(input === "p" || input === "q" || key.escape ? back() : model);
+    case "edit": {
+      const { subagent, agent, text } = modelsView;
+      if (key.escape) return stay(back("Cancelled; nothing changed."));
+      if (key.return) return stay({ ...model, modelsView: { kind: "busy", message: `Previewing the ${subagent} model for ${agent}...` } }, { kind: "previewModel", subagent, agent, text });
+      const edit = key.backspace || key.delete ? ({ erase: true } as const) : !key.ctrl && !key.meta && printable(input) ? { typed: printable(input) } : undefined;
+      return stay(edit ? { ...model, modelsView: { ...modelsView, ...editValue(modelsView.text, modelsView.selected, edit) } } : model);
+    }
+    case "preview": {
+      const { preview, typed } = modelsView;
+      if (isConfirm(input, key) && preview.changed && preview.outcome.code === 0) {
+        // The prompt must have reached the terminal: a y typed before it is neither a confirmation nor a cancel.
+        if (!model.painted) return stay(model);
+        const { subagent, agent } = preview;
+        return stay({ ...model, modelsView: { kind: "busy", message: `Saving the ${subagent} model for ${agent} in harness.json...` } }, { kind: "saveModel", subagent, agent, text: typed });
+      }
+      return stay(back("Cancelled; nothing changed."));
+    }
+    case "result":
+      if (input === "s" && modelsView.outcome.code === 0) return previewAgent({ ...back(), screen: "agents" }, modelsView.agent, "sync");
+      return stay(back());
+  }
+}
+
+/** One key, applied to the model: a ready preview is confirmed only by y, and only once its prompt is painted. */
+function onKey(model: Model, input: string, key: KeyInfo): Step {
+  const { view, screen } = model;
+  if (view.kind === "preview") {
+    if (isConfirm(input, key) && view.outcome.code === 0) {
+      if (!model.painted) return stay(model);
+      return stay({ ...model, view: { kind: "busy", message: `Running factory setup ${view.action} --agent ${view.agent}...` } }, { kind: "runAgent", agent: view.agent, action: view.action });
+    }
+    return stay({ ...model, view: { kind: "list", notice: "Cancelled; nothing changed." } });
+  }
+  if (view.kind === "result") return stay({ ...model, view: { kind: "list" } });
+  if (view.kind === "busy") return stay(model);
+  if (view.kind === "actions") {
+    const step = stepForKey(input, key);
+    if (step) return stay({ ...model, view: { ...view, index: moveSelection(view.index, step, view.actions.length) } });
+    if (key.return) return previewAgent(model, view.agent, view.actions[view.index]!);
+    return stay(key.escape || input === "q" ? { ...model, view: { kind: "list" } } : model);
+  }
+  if (screen === "models") {
+    const taken = modelsKey(model, input, key);
+    if (taken) return taken;
+  }
+
+  if (input === "q" || key.escape) return stay(model, { kind: "quit" });
+  if (key.tab) return stay({ ...model, screen: nextScreen(screen, key.shift) });
+  const chosen = screenForKey(input);
+  if (chosen) return stay({ ...model, screen: chosen });
+
+  const { agents, models } = model;
+  if (screen === "agents" && agents) {
+    const step = stepForKey(input, key);
+    if (step) return stay({ ...model, selected: moveSelection(model.selected, step, agents.length) });
+    const agent = agents[model.selected];
+    if (key.return && agent) return stay({ ...model, view: { kind: "actions", agent: agent.agent, actions: agentActions(agent.installed), index: 0 } });
+  } else if (screen === "models" && models?.value) {
+    const table = models.value;
+    const step = stepForKey(input, key);
+    const columnStep = columnStepForKey(input, key);
+    if (step) return stay({ ...model, modelRow: moveSelection(model.modelRow, step, table.subagents.length) });
+    if (columnStep) return stay({ ...model, modelColumn: moveSelection(model.modelColumn, columnStep, table.agents.length) });
+    if (key.return) {
+      const entry = table.subagents[model.modelRow];
+      const agent = table.agents[model.modelColumn];
+      if (!entry || !agent) return stay(model);
+      const current = entry.models[agent];
+      return stay({ ...model, modelsView: { kind: "edit", subagent: entry.name, agent, current, text: current ?? "", selected: current !== undefined } });
+    }
+    if (input === "p") return stay({ ...model, roles: undefined, modelsView: { kind: "roles" } });
+  } else if (screen === "health" && input === "r") {
+    return stay({ ...model, health: undefined });
+  }
+  return stay(model);
+}
+
+/** Applies one event to the model; the returned effects are the only things the container has to run. */
+export function reduce(model: Model, event: Event): Step {
+  switch (event.type) {
+    case "key":
+      return onKey(model, event.input, event.key);
+    case "painted": {
+      const readyAgents = model.view.kind === "preview" && model.view.outcome.code === 0;
+      const readyModel = model.modelsView.kind === "preview" && model.modelsView.preview.changed && model.modelsView.preview.outcome.code === 0;
+      return stay((readyAgents || readyModel) && !model.painted ? { ...model, painted: true } : model);
+    }
+    case "agentsLoaded":
+      return stay({ ...model, agents: event.overview.agents ?? model.agents, settings: event.overview.settings ?? model.settings, agentsError: event.overview.error });
+    case "agentsFailed":
+      return stay({ ...model, agentsError: event.error });
+    case "healthLoaded":
+      return stay({ ...model, health: event.health });
+    case "modelsLoaded": {
+      // A reload can shorten the table; the row stays inside it.
+      const rows = event.models.value?.subagents.length ?? 0;
+      return stay({ ...model, models: event.models, modelRow: Math.min(model.modelRow, Math.max(0, rows - 1)) });
+    }
+    case "rolesLoaded":
+      return stay({ ...model, roles: event.roles });
+    case "agentPreviewed":
+      return stay({ ...model, view: { kind: "preview", agent: event.agent, action: event.action, outcome: event.outcome }, painted: false });
+    case "agentFinished":
+      return stay({ ...model, view: { kind: "result", agent: event.agent, action: event.action, outcome: event.outcome } });
+    case "wrote":
+      // After a real write the doctor and the model table are read again the next time they show.
+      return stay({ ...model, health: undefined, models: undefined });
+    case "modelPreviewed":
+      return stay({ ...model, modelsView: { kind: "preview", preview: event.preview, typed: event.typed }, painted: false });
+    case "modelFailed":
+      return stay({ ...model, modelsView: { kind: "result", subagent: event.subagent, agent: event.agent, outcome: event.outcome } });
+    case "modelSaved":
+      return stay({ ...model, health: undefined, models: undefined, modelsView: { kind: "result", subagent: event.subagent, agent: event.agent, outcome: event.outcome } });
+  }
 }
