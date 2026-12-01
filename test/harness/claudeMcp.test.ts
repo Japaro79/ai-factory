@@ -2,7 +2,7 @@ import { chmod, copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:f
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { cmdExePath, runProcess, windowsSystem32Path } from "../../src/adapters/commandRunner.ts";
+import { cmdExePath, pathEntryFolders, runProcess, windowsSystem32Path } from "../../src/adapters/commandRunner.ts";
 import { resolveOnPath, runCommand } from "../../src/harness/claudeMcp.ts";
 
 /**
@@ -133,7 +133,32 @@ describe("resolving a command on PATH", () => {
     expect(await resolveOnPath("claude", { PATH: `"${unc}"` }, "win32")).toBe(await resolveOnPath("claude", { PATH: unc }, "win32"));
   });
 
-  it.runIf(process.platform !== "win32")("does not strip quotes on POSIX, where they are legal path characters", async () => {
+  it("never trusts a quoted drive-rooted PATH entry, which follows the current drive", async () => {
+    expect(pathEntryFolders('"\\x\\bin";"/x/bin";"\\"', "win32")).toEqual([]);
+    expect(pathEntryFolders('"C:\\x\\bin";"d:/x";"\\\\host\\share\\bin";"\\\\?\\C:\\bin"', "win32")).toEqual([
+      "C:\\x\\bin",
+      "d:/x",
+      "\\\\host\\share\\bin",
+      "\\\\?\\C:\\bin",
+    ]);
+    if (process.platform !== "win32") return;
+    await writeFile(join(root, "bin", "claude.cmd"), "@echo off\r\n");
+    // From a folder on the same drive the folder without its drive exists, so a lookup that trusted it would find the file.
+    const rooted = join(root, "bin").slice(2);
+    const originalCwd = process.cwd();
+    process.chdir(root);
+    try {
+      expect(await resolveOnPath("claude", { PATH: rooted }, "win32")).toBe(join(rooted, "claude.cmd"));
+      expect(await resolveOnPath("claude", { PATH: `"${rooted}"` }, "win32")).toBeUndefined();
+      expect(await resolveOnPath("claude", { PATH: `"${rooted.replace(/\\/g, "/")}"` }, "win32")).toBeUndefined();
+    } finally {
+      process.chdir(originalCwd);
+    }
+  });
+
+  it("does not strip quotes on POSIX, where they are legal path characters", async () => {
+    expect(pathEntryFolders('/q/"a"/b:"/x":/y', "linux")).toEqual(['/q/"a"/b', "/y"]);
+    if (process.platform === "win32") return;
     await mkdir(join(root, '"q"'));
     await writeFile(join(root, '"q"', "claude"), "");
     expect(await resolveOnPath("claude", { PATH: join(root, '"q"') }, "linux")).toBe(join(root, '"q"', "claude"));
@@ -163,16 +188,35 @@ describe("resolving a command on PATH", () => {
     expect(cmdExePath({})).toBe("C:\\Windows\\System32\\cmd.exe");
   });
 
+  it("never trusts drive-rooted paths, which follow the current drive, for ComSpec, SystemRoot and windir", () => {
+    for (const rooted of ["\\evil", "/evil", "\\x\\cmd.exe"]) {
+      const system32 = "C:\\Windows\\System32\\cmd.exe";
+      expect(cmdExePath({ ComSpec: rooted }), rooted).toBe(system32);
+      expect(windowsSystem32Path("cmd.exe", { SystemRoot: rooted }), rooted).toBe(system32);
+      expect(windowsSystem32Path("cmd.exe", { windir: rooted }), rooted).toBe(system32);
+      expect(windowsSystem32Path("cmd.exe", { SystemRoot: rooted, windir: "E:\\W" }), rooted).toBe("E:\\W\\System32\\cmd.exe");
+    }
+    expect(cmdExePath({ ComSpec: "\\\\host\\share\\cmd.exe" })).toBe("\\\\host\\share\\cmd.exe");
+    expect(cmdExePath({ ComSpec: "C:/Windows/System32/cmd.exe" })).toBe("C:/Windows/System32/cmd.exe");
+  });
+
   describe.runIf(process.platform === "win32")("with the real runner", () => {
     it("never runs a cmd.exe planted in the current folder when ComSpec is unset", async () => {
       await writeFile(join(root, "bin", "claude.cmd"), "@echo off\r\n");
-      // The planted "cmd.exe" is node itself preloading a script that writes a marker: the real cmd.exe ignores NODE_OPTIONS.
+      // The planted "cmd.exe" is node itself preloading a marker script; the real cmd.exe ignores NODE_OPTIONS.
       await copyFile(process.execPath, join(root, "cwd", "cmd.exe"));
       await writeFile(join(root, "marker.js"), `require("fs").writeFileSync(${JSON.stringify(join(root, "ran.txt"))}, "planted");\n`);
-      const saved = { ComSpec: process.env.ComSpec, PATH: process.env.PATH, NODE_OPTIONS: process.env.NODE_OPTIONS };
+      const saved = {
+        ComSpec: process.env.ComSpec,
+        PATH: process.env.PATH,
+        NODE_OPTIONS: process.env.NODE_OPTIONS,
+        NoDefaultCurrentDirectoryInExePath: process.env.NoDefaultCurrentDirectoryInExePath,
+      };
       const originalCwd = process.cwd();
       process.chdir(join(root, "cwd"));
       delete process.env.ComSpec;
+      // This variable makes Windows skip the current folder, which would hide the very bug the test is about.
+      delete process.env.NoDefaultCurrentDirectoryInExePath;
       process.env.PATH = join(root, "bin");
       process.env.NODE_OPTIONS = `--require ${JSON.stringify(join(root, "marker.js"))}`;
       try {
