@@ -256,6 +256,46 @@ describe("ai-factory-memory project id", () => {
     expect(text(await (await connect({ cwd })).callTool({ name: "memory_context", arguments: {} }))).not.toMatch(/Migrated/);
   });
 
+  it("keeps the old name and says so when the migration throws", async () => {
+    notes.save({ project: "my-shop", type: "decision", title: "Old clone decision", content: "still reachable" });
+    notes.migrateLegacy = () => {
+      throw new Error("database is locked");
+    };
+    const client = await connect({ cwd: await repo("My-Shop", "git@github.com:acme/shop.git") });
+    const context = text(await client.callTool({ name: "memory_context", arguments: {} }));
+    expect(context).toContain(`Could not migrate the notes of "my-shop" to "${ID}" (database is locked); using "my-shop" for now.`);
+    expect(context).toContain('Project "my-shop".');
+    expect(context).toContain("Old clone decision");
+    expect(text(await client.callTool({ name: "memory_save", arguments: { title: "Saved meanwhile", content: "stays with the old name", type: "other" } }))).toContain(
+      'in project "my-shop"',
+    );
+  });
+
+  it("uses the new id when the migration throws after another process finished it", async () => {
+    notes.save({ project: "my-shop", type: "decision", title: "Old clone decision", content: "moved by the other" });
+    notes.migrateLegacy("my-shop", ID);
+    notes.migrateLegacy = () => {
+      throw new Error("database is locked");
+    };
+    const client = await connect({ cwd: await repo("My-Shop", "git@github.com:acme/shop.git") });
+    const context = text(await client.callTool({ name: "memory_context", arguments: {} }));
+    expect(context).not.toMatch(/Could not migrate/);
+    expect(context).toContain(`Project "${ID}".`);
+    expect(context).toContain("Old clone decision");
+  });
+
+  it("moves notes an older build saved under the old name when a later session starts", async () => {
+    notes.save({ project: "my-shop", type: "decision", title: "Old clone decision", content: "first" });
+    const cwd = await repo("My-Shop", "git@github.com:acme/shop.git");
+    await connect({ cwd });
+    notes.save({ project: "my-shop", type: "other", title: "Late note", content: "saved by the previous build" });
+    const later = await connect({ cwd });
+    const context = text(await later.callTool({ name: "memory_context", arguments: {} }));
+    expect(context).toMatch(new RegExp(`Migrated 1 note\\(s\\) from "my-shop" to "${ID}" \\(backup: .*notes\\.db\\.bak-`));
+    expect(context).toContain("Late note");
+    expect(text(await later.callTool({ name: "memory_search", arguments: { query: "previous build", project: "my-shop" } }))).toContain("Late note");
+  });
+
   it("reports topic conflicts in the migration line", async () => {
     notes.save({ project: "my-shop", type: "config", title: "Old CI", content: "node 20", topic: "ci/node" });
     await new Promise((r) => setTimeout(r, 5));

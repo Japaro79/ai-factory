@@ -127,11 +127,16 @@ where the last one stopped:
   credentials, port or `.git`), so `git@github.com:Acme/Shop.git` and `https://github.com/acme/shop` are both
   `github.com/acme/shop` and every clone and worktree of a repository shares its notes. Without a usable remote it is
   the name of the git root of the folder the session runs in (the folder's own name outside git), lowercased. Every
-  tool reports the project it used and also accepts an explicit `project`; an old folder name still finds its notes.
+  tool reports the project it used and also accepts an explicit `project`; an old folder name still finds the notes that were moved to the id.
 - **One-time migration.** Notes used to be stored under the folder name. The first time a repository with a remote
   opens memory, its folder name's notes move to the new id in one transaction, after a full backup of the store next
   to it (`notes.db.bak-<ISO time with ":" replaced by "-">`); the first `memory_context` reports the move and the
-  backup path once. It runs once per folder name: running it again changes nothing. When both names have a note with
+  backup path once. The mapping is recorded once per folder name. A session still running an older build may save
+  notes under the old name afterwards; the next session in that repository moves them the same way (new backup, same
+  notice), and with nothing left to move it changes nothing. The backup is checked inside the write lock: if another
+  session saved in between it is retaken, and a backup that ends up unused is deleted. If the migration fails, the
+  session keeps the old name (or uses the id when another process already finished it) and the first `memory_context`
+  says so. When both names have a note with
   the same `topic`, the newer note keeps it and the older one is kept with `#migrated` appended.
 - **Known limit.** Two different repositories cloned into folders with the same name shared notes before this change;
   the first of them to open memory afterwards takes all those notes. The migration message says so; it cannot be

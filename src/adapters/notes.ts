@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, rmSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { FACTORY_HOME } from "./projectRegistry.ts";
@@ -7,6 +7,9 @@ import { FACTORY_HOME } from "./projectRegistry.ts";
 import type { NewNote, Note, NoteType } from "../domain/note.ts";
 
 /** Per-project memory of every agent session: decisions, fixes, discoveries and session summaries. */
+/** Times the migration retakes its backup when another session wrote in between, before it gives up. */
+const MIGRATION_ATTEMPTS = 5;
+
 export const DEFAULT_NOTES_FILE = join(FACTORY_HOME, "memory", "notes.db");
 
 interface Row {
@@ -287,46 +290,83 @@ export class SqliteNotes {
   }
 
   /**
-   * Moves the notes stored under an old folder-style name to the project's id, once per old name. Before it changes a
-   * row it writes a full backup next to the store (`notes.db.bak-<ISO time with ":" as "-">`); the move, the topic
-   * conflicts and the record that makes it run once share one transaction. When both names hold a note with the same
-   * topic, the newer one keeps the topic and the older one is kept with `#migrated` appended.
+   * Moves the notes stored under an old folder-style name to the project's id. The first call records the mapping; any
+   * later call moves the notes a session still running an older build saved under the old name since (the mapping is
+   * kept, so each name maps to one id only). Before it changes a row it writes a full backup next to the store
+   * (`notes.db.bak-<ISO time with ":" as "-">`); the move, the topic conflicts and the record share one transaction.
+   * The rows to move are counted inside that transaction, and the backup only counts when nobody else committed
+   * between taking it and opening the transaction (`data_version` unchanged); otherwise it is deleted and retaken, so
+   * no row moves without a backup that holds it and no unused backup stays behind. When both names hold a note with
+   * the same topic, the newer one keeps the topic and the older one is kept with `#migrated` appended.
    */
   migrateLegacy(legacy: string, id: string, backupDir: string = dirname(this.file)): MigrationResult {
     const nothing: MigrationResult = { moved: 0, conflicts: [] };
-    if (legacy === id || this.isMigrated(legacy)) return nothing;
-    const pending = this.db.prepare("SELECT COUNT(*) AS n FROM notes WHERE project = ?").get(legacy) as { n: number };
-    let backup: string | undefined;
-    if (Number(pending.n) > 0) {
-      // VACUUM INTO, not a file copy: SQLite writes a consistent snapshot that already includes the WAL, even while
-      // another session writes, so there is no torn copy and no -wal/-shm pair to copy along. VACUUM cannot run inside
-      // a transaction, so the backup comes first and the transaction below checks again that nobody migrated meanwhile.
-      this.db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
-      mkdirSync(backupDir, { recursive: true });
-      backup = join(backupDir, `${basename(this.file)}.bak-${new Date().toISOString().replaceAll(":", "-")}`);
-      this.db.prepare("VACUUM INTO ?").run(backup);
-    }
-    this.db.exec("BEGIN IMMEDIATE");
-    try {
-      if (this.isMigrated(legacy)) {
-        this.db.exec("ROLLBACK");
-        return nothing;
+    if (legacy === id) return nothing;
+    for (let attempt = 0; attempt < MIGRATION_ATTEMPTS; attempt++) {
+      const recorded = this.recordedProject(legacy);
+      if (recorded !== undefined && recorded !== id) return nothing;
+      const pending = this.db.prepare("SELECT COUNT(*) AS n FROM notes WHERE project = ?").get(legacy) as { n: number };
+      if (recorded !== undefined && Number(pending.n) === 0) return nothing;
+      const before = this.dataVersion();
+      let backup: string | undefined;
+      if (Number(pending.n) > 0) {
+        // VACUUM INTO, not a file copy: SQLite writes a consistent snapshot that already includes the WAL, even while
+        // another session writes, so there is no torn copy and no -wal/-shm pair to copy along. VACUUM cannot run
+        // inside a transaction, so the transaction below proves nobody committed since (same data_version).
+        this.db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+        mkdirSync(backupDir, { recursive: true });
+        backup = join(backupDir, `${basename(this.file)}.bak-${new Date().toISOString().replaceAll(":", "-")}`);
+        this.db.prepare("VACUUM INTO ?").run(backup);
       }
-      const conflicts = this.resolveTopicConflicts(legacy, id);
-      const moved = Number(this.db.prepare("UPDATE notes SET project = ? WHERE project = ?").run(id, legacy).changes);
-      this.db
-        .prepare("INSERT INTO migrations (legacy, project, moved, backup, at) VALUES (?, ?, ?, ?, ?)")
-        .run(legacy, id, moved, backup ?? null, new Date().toISOString());
-      this.db.exec("COMMIT");
-      return moved > 0 ? { moved, backup, conflicts } : { moved, conflicts };
-    } catch (error) {
-      this.db.exec("ROLLBACK");
-      throw error;
+      let committed = false;
+      try {
+        this.db.exec("BEGIN IMMEDIATE");
+        try {
+          const now = this.recordedProject(legacy);
+          const count = Number((this.db.prepare("SELECT COUNT(*) AS n FROM notes WHERE project = ?").get(legacy) as { n: number }).n);
+          if ((now !== undefined && now !== id) || (now !== undefined && count === 0)) {
+            this.db.exec("ROLLBACK");
+            return nothing;
+          }
+          if (count > 0 && (backup === undefined || this.dataVersion() !== before)) {
+            this.db.exec("ROLLBACK"); // rows appeared or changed after the backup: take a new one
+            continue;
+          }
+          const conflicts = this.resolveTopicConflicts(legacy, id);
+          const moved = Number(this.db.prepare("UPDATE notes SET project = ? WHERE project = ?").run(id, legacy).changes);
+          this.db
+            .prepare(
+              "INSERT INTO migrations (legacy, project, moved, backup, at) VALUES (?, ?, ?, ?, ?) " +
+                "ON CONFLICT(legacy) DO UPDATE SET moved = COALESCE(moved, 0) + excluded.moved, backup = excluded.backup, at = excluded.at",
+            )
+            .run(legacy, id, moved, moved > 0 ? (backup ?? null) : null, new Date().toISOString());
+          this.db.exec("COMMIT");
+          committed = true;
+          return moved > 0 ? { moved, backup, conflicts } : { moved, conflicts };
+        } catch (error) {
+          if (!committed) this.db.exec("ROLLBACK");
+          throw error;
+        }
+      } finally {
+        if (backup !== undefined && !(committed && this.keptBackup(backup, legacy))) rmSync(backup, { force: true });
+      }
     }
+    throw new Error("the store kept changing while the backup was taken");
   }
 
-  private isMigrated(legacy: string): boolean {
-    return this.db.prepare("SELECT 1 FROM migrations WHERE legacy = ?").get(legacy) !== undefined;
+  /** A backup stays only when the committed migration recorded it as its own. */
+  private keptBackup(backup: string, legacy: string): boolean {
+    const row = this.db.prepare("SELECT backup FROM migrations WHERE legacy = ?").get(legacy) as { backup: string | null } | undefined;
+    return row?.backup === backup;
+  }
+
+  private recordedProject(legacy: string): string | undefined {
+    return (this.db.prepare("SELECT project FROM migrations WHERE legacy = ?").get(legacy) as { project: string } | undefined)?.project;
+  }
+
+  /** Changes whenever another connection commits; ours do not move it. */
+  private dataVersion(): number {
+    return Number((this.db.prepare("PRAGMA data_version").get() as { data_version: number }).data_version);
   }
 
   /** Inside the migration transaction: frees every topic both names use, so the move keeps topics unique per project. */

@@ -100,7 +100,7 @@ const failure = (body: string) => ({ ...reply(body), isError: true });
 function migrationNotice(legacy: string, id: string, result: MigrationResult): string[] {
   if (result.moved === 0) return [];
   return [
-    `Migrated ${result.moved} note(s) from "${legacy}" to "${id}" (backup: ${result.backup})`,
+    `Migrated ${result.moved} note(s) from "${legacy}" to "${id}"${result.backup === undefined ? "" : ` (backup: ${result.backup})`}`,
     ...result.conflicts.map((c) => `- topic "${c.topic}": kept #${c.kept}, the older #${c.renamed} is now "${c.renamedTo}".`),
     `Notes saved under "${legacy}" by any repository in a folder of that name came along; check them with memory_search.`,
   ];
@@ -113,7 +113,13 @@ function currentProject(notes: SqliteNotes, options: MemoryServerOptions): { pro
   try {
     return { project: id, notice: migrationNotice(legacy, id, notes.migrateLegacy(legacy, id)) };
   } catch (error) {
-    // Nothing moved (the move is one transaction): keep the old name so no note is split, and retry in the next process.
+    // Nothing moved (the move is one transaction). When another process already recorded the move, use the new id;
+    // otherwise keep the old name so no note is split, and retry in the next process.
+    try {
+      if (notes.resolveProject(legacy) === id) return { project: id, notice: [] };
+    } catch {
+      // the store cannot even be read: fall through to the old name
+    }
     const reason = error instanceof Error ? error.message : String(error);
     return { project: legacy, notice: [`Could not migrate the notes of "${legacy}" to "${id}" (${reason}); using "${legacy}" for now.`] };
   }
