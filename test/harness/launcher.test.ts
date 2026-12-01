@@ -402,7 +402,8 @@ const cleanEnv = () => Object.fromEntries(Object.entries(process.env).filter(([k
 
   it.skipIf(!hasShell)("the sh launcher passes arguments, cwd and the exit code", async () => {
     const elsewhere = await install();
-    const sh = windows ? gitBash : "sh";
+    // An absolute path: the child PATH below has no folder with sh in it.
+    const sh = windows ? gitBash : "/bin/sh";
     // The PATH has an empty entry first: that means the working folder, where a node is planted.
     const result = spawnSync(sh, [bin(".local", "bin", "factory"), ...args.slice(0, windows ? 2 : args.length)], { cwd: elsewhere, encoding: "utf8", env: { ...process.env, PATH: `:${windows ? nodeDir.replace(/^(\w):/, (_m, d: string) => `/${d.toLowerCase()}`).replaceAll("\\", "/") : nodeDir}` } });
     // Git Bash on Windows re-parses its own command line, so only the plain words are compared there.
