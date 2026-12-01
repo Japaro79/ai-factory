@@ -55,6 +55,20 @@ export interface Outcome {
   lines: OutputLine[];
 }
 
+/** A read that cannot reject: its value, or the message of what went wrong. */
+export type Loaded<T> = { value: T; error?: undefined } | { value?: undefined; error: string };
+
+const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
+
+/** Runs a read, turning a thrown error into its message, so a screen shows it instead of waiting forever. */
+export async function settle<T>(read: () => Promise<T>): Promise<Loaded<T>> {
+  try {
+    return { value: await read() };
+  } catch (error) {
+    return { error: messageOf(error) };
+  }
+}
+
 /** Every agent setup knows, in its order, with whether the harness is installed in it. */
 export async function loadAgents(env: TuiEnv): Promise<AgentStatus[]> {
   const agents: AgentStatus[] = [];
@@ -65,8 +79,22 @@ export async function loadAgents(env: TuiEnv): Promise<AgentStatus[]> {
 /** The stored preset and style; a stored value that is not valid shows the refusal setup would print. */
 export async function loadSettings(env: TuiEnv): Promise<Settings> {
   const file = env.planOptions?.settingsFile ?? DEFAULT_SETTINGS_FILE;
-  const shown = (read: Promise<string>) => read.catch((error: unknown) => `invalid (${error instanceof Error ? error.message : String(error)})`);
+  const shown = (read: Promise<string>) => read.catch((error: unknown) => `invalid (${messageOf(error)})`);
   return { preset: await shown(storedPreset(file)), style: await shown(storedStyle(file)) };
+}
+
+/** What the Agents screen shows; an error stands in for the agents or the settings that could not be read. */
+export interface AgentsOverview {
+  agents?: AgentStatus[];
+  settings?: Settings;
+  error?: string;
+}
+
+/** The agents and the stored settings, read together; it never rejects, so the screen never stays on "Reading". */
+export async function loadOverview(env: TuiEnv): Promise<AgentsOverview> {
+  const [agents, settings] = await Promise.all([settle(() => loadAgents(env)), settle(() => loadSettings(env))]);
+  const error = agents.error ?? settings.error;
+  return { agents: agents.value, settings: settings.value, ...(error === undefined ? {} : { error }) };
 }
 
 /** The actions that make sense for an agent: install when it has no harness, sync or uninstall when it has one. */
@@ -124,7 +152,7 @@ async function capture(fn: (out: (line: string) => void, err: (line: string) => 
     );
     return { code, lines };
   } catch (error) {
-    lines.push({ text: error instanceof Error ? error.message : String(error), error: true });
+    lines.push({ text: messageOf(error), error: true });
     return { code: 1, lines };
   }
 }
@@ -133,6 +161,8 @@ async function capture(fn: (out: (line: string) => void, err: (line: string) => 
 export interface TuiActions {
   loadAgents(): Promise<AgentStatus[]>;
   loadSettings(): Promise<Settings>;
+  /** The agents and the settings together; never rejects. */
+  loadOverview(): Promise<AgentsOverview>;
   preview(agent: AgentId, action: AgentAction): Promise<Outcome>;
   run(agent: AgentId, action: AgentAction): Promise<Outcome>;
   loadHealth(): Promise<Outcome>;
@@ -141,6 +171,7 @@ export interface TuiActions {
 export const bindActions = (env: TuiEnv): TuiActions => ({
   loadAgents: () => loadAgents(env),
   loadSettings: () => loadSettings(env),
+  loadOverview: () => loadOverview(env),
   preview: (agent, action) => previewAgentAction(env, agent, action),
   run: (agent, action) => runAgentAction(env, agent, action),
   loadHealth: () => loadHealth(env),

@@ -16,16 +16,22 @@ export interface AgentsScreenProps {
   settings?: Settings;
   selected: number;
   view: AgentsView;
+  /** Why the agents or the settings could not be read; shown instead of waiting. */
+  error?: string;
+  /** The most output lines a preview or result shows, so its prompt stays on screen. */
+  maxLines?: number;
 }
 
 const command = (agent: AgentId, action: AgentAction) => `factory setup ${action} --agent ${agent}`;
 
 /** The agents, whether each has the harness, and the install, sync and uninstall flow with its dry-run preview. */
-export function AgentsScreen({ agents, settings, selected, view }: AgentsScreenProps) {
-  if (!agents) return <Text>Reading the agents...</Text>;
+export function AgentsScreen({ agents, settings, selected, view, error, maxLines }: AgentsScreenProps) {
+  const errorLine = error && <Text color="red">Could not read the agents: {error}</Text>;
+  if (!agents) return errorLine || <Text>Reading the agents...</Text>;
   const width = Math.max(...agents.map((a) => a.agent.length)) + 3;
   return (
     <Box flexDirection="column">
+      {errorLine}
       {settings && (
         <Text>
           Preset {settings.preset}, style {settings.style} (stored in harness.json; change them with factory setup install --preset or --style)
@@ -39,13 +45,13 @@ export function AgentsScreen({ agents, settings, selected, view }: AgentsScreenP
         ))}
       </Box>
       <Box flexDirection="column" marginTop={1}>
-        <AgentsDetail view={view} />
+        <AgentsDetail view={view} maxLines={maxLines} />
       </Box>
     </Box>
   );
 }
 
-function AgentsDetail({ view }: { view: AgentsView }) {
+function AgentsDetail({ view, maxLines }: { view: AgentsView; maxLines?: number }) {
   switch (view.kind) {
     case "list":
       return (
@@ -72,7 +78,7 @@ function AgentsDetail({ view }: { view: AgentsView }) {
       return (
         <Box flexDirection="column">
           <Text bold>Preview: {command(view.agent, view.action)} --dry-run (nothing written)</Text>
-          <OutputLines lines={view.outcome.lines} />
+          <OutputLines lines={view.outcome.lines} max={maxLines} />
           {view.outcome.code === 0 ? (
             <Text color="yellow">Press y to run it; any other key cancels.</Text>
           ) : (
@@ -86,7 +92,7 @@ function AgentsDetail({ view }: { view: AgentsView }) {
           <Text bold>
             Ran: {command(view.agent, view.action)} (exit {view.outcome.code})
           </Text>
-          <OutputLines lines={view.outcome.lines} />
+          <OutputLines lines={view.outcome.lines} max={maxLines} />
           <Text dimColor>Press any key to go back.</Text>
         </Box>
       );

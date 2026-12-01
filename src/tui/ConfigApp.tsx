@@ -1,16 +1,38 @@
-import { Box, useApp, useInput } from "ink";
+import { Box, useApp, useInput, useStdout } from "ink";
 import { useCallback, useEffect, useState } from "react";
-import { moveSelection, nextScreen, SCREENS, screenForKey, stepForKey, type ScreenId } from "./navigation.ts";
+import type { AgentId } from "../harness/rules.ts";
+import { moveSelection, nextScreen, outputBudget, SCREENS, screenForKey, stepForKey, terminalRows, type ScreenId } from "./navigation.ts";
 import { AgentsScreen, type AgentsView } from "./screens/AgentsScreen.tsx";
 import { ComingSoonScreen } from "./screens/ComingSoonScreen.tsx";
 import { HealthScreen } from "./screens/HealthScreen.tsx";
 import { Tabs } from "./screens/Tabs.tsx";
-import { agentActions, type AgentStatus, type Outcome, type Settings, type TuiActions } from "./state.ts";
+import { agentActions, type AgentAction, type AgentStatus, type Outcome, type Settings, type TuiActions } from "./state.ts";
 
 export interface ConfigAppProps {
   actions: TuiActions;
   /** Called once when the user quits, before Ink exits. */
   onQuit?: () => void;
+}
+
+/** The rows each screen keeps for its own text around a long output (tabs, lists, titles and the prompt). */
+const RESERVED_ROWS = { agents: 14, health: 6 } as const;
+
+const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
+/** A step that rejected, shown like a failed command so the view always moves on. */
+const failed = (error: unknown): Outcome => ({ code: 1, lines: [{ text: messageOf(error), error: true }] });
+
+/** The terminal height, following resizes; 24 rows when the terminal reports none. */
+function useRows(): number {
+  const { stdout } = useStdout();
+  const [rows, setRows] = useState(() => terminalRows((stdout as { rows?: number }).rows));
+  useEffect(() => {
+    const onResize = () => setRows(terminalRows((stdout as { rows?: number }).rows));
+    stdout.on("resize", onResize);
+    return () => {
+      stdout.off("resize", onResize);
+    };
+  }, [stdout]);
+  return rows;
 }
 
 /**
@@ -19,17 +41,25 @@ export interface ConfigAppProps {
  */
 export function ConfigApp({ actions, onQuit }: ConfigAppProps) {
   const { exit } = useApp();
+  const rows = useRows();
   const [screen, setScreen] = useState<ScreenId>("agents");
   const [agents, setAgents] = useState<AgentStatus[]>();
   const [settings, setSettings] = useState<Settings>();
+  const [agentsError, setAgentsError] = useState<string>();
   const [selected, setSelected] = useState(0);
   const [view, setView] = useState<AgentsView>({ kind: "list" });
   const [health, setHealth] = useState<Outcome>();
 
+  // Never rejects: a read that fails becomes a message, so the screen never stays on "Reading" or "busy".
   const reloadAgents = useCallback(async () => {
-    const [nextAgents, nextSettings] = await Promise.all([actions.loadAgents(), actions.loadSettings()]);
-    setAgents(nextAgents);
-    setSettings(nextSettings);
+    try {
+      const overview = await actions.loadOverview();
+      if (overview.agents) setAgents(overview.agents);
+      if (overview.settings) setSettings(overview.settings);
+      setAgentsError(overview.error);
+    } catch (error) {
+      setAgentsError(messageOf(error));
+    }
   }, [actions]);
 
   useEffect(() => {
@@ -37,12 +67,21 @@ export function ConfigApp({ actions, onQuit }: ConfigAppProps) {
   }, [reloadAgents]);
 
   useEffect(() => {
-    if (screen === "health" && !health) void actions.loadHealth().then(setHealth);
+    if (screen === "health" && !health) void actions.loadHealth().then(setHealth, (error: unknown) => setHealth(failed(error)));
   }, [screen, health, actions]);
 
   const quit = () => {
     onQuit?.();
     exit();
+  };
+
+  /** Shows the dry run of an agent action on the Agents screen; only y runs it. */
+  const previewAction = (agent: AgentId, action: AgentAction) => {
+    setView({ kind: "busy", message: `Previewing factory setup ${action} --agent ${agent} --dry-run...` });
+    void actions.preview(agent, action).then(
+      (outcome) => setView({ kind: "preview", agent, action, outcome }),
+      (error: unknown) => setView({ kind: "preview", agent, action, outcome: failed(error) }),
+    );
   };
 
   useInput((input, key) => {
@@ -51,10 +90,18 @@ export function ConfigApp({ actions, onQuit }: ConfigAppProps) {
       if (input === "y" && view.outcome.code === 0) {
         const { agent, action } = view;
         setView({ kind: "busy", message: `Running factory setup ${action} --agent ${agent}...` });
-        void actions.run(agent, action).then(async (outcome) => {
-          await reloadAgents();
-          setView({ kind: "result", agent, action, outcome });
-        });
+        void actions
+          .run(agent, action)
+          .catch(failed)
+          .then(async (outcome) => {
+            // After a real write the doctor is read again the next time Health shows.
+            setHealth(undefined);
+            try {
+              await reloadAgents();
+            } finally {
+              setView({ kind: "result", agent, action, outcome });
+            }
+          });
       } else {
         setView({ kind: "list", notice: "Cancelled; nothing changed." });
       }
@@ -68,12 +115,8 @@ export function ConfigApp({ actions, onQuit }: ConfigAppProps) {
     if (view.kind === "actions") {
       const step = stepForKey(input, key);
       if (step) setView({ ...view, index: moveSelection(view.index, step, view.actions.length) });
-      else if (key.return) {
-        const action = view.actions[view.index]!;
-        const { agent } = view;
-        setView({ kind: "busy", message: `Previewing factory setup ${action} --agent ${agent} --dry-run...` });
-        void actions.preview(agent, action).then((outcome) => setView({ kind: "preview", agent, action, outcome }));
-      } else if (key.escape || input === "q") setView({ kind: "list" });
+      else if (key.return) previewAction(view.agent, view.actions[view.index]!);
+      else if (key.escape || input === "q") setView({ kind: "list" });
       return;
     }
 
@@ -100,9 +143,9 @@ export function ConfigApp({ actions, onQuit }: ConfigAppProps) {
       <Tabs current={screen} />
       <Box marginTop={1} flexDirection="column">
         {screen === "agents" ? (
-          <AgentsScreen agents={agents} settings={settings} selected={selected} view={view} />
+          <AgentsScreen agents={agents} settings={settings} selected={selected} view={view} error={agentsError} maxLines={outputBudget(rows, RESERVED_ROWS.agents)} />
         ) : screen === "health" ? (
-          <HealthScreen health={health} />
+          <HealthScreen health={health} maxLines={outputBudget(rows, RESERVED_ROWS.health)} />
         ) : (
           <ComingSoonScreen label={current.label} />
         )}

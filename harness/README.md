@@ -71,8 +71,8 @@ factory config                           # the same install, sync, uninstall and
 shows its actions; Enter on an action shows the `--dry-run` output, and only `y` runs it for real, printing the same
 backup id and `factory setup restore <id>` line. Tab or `1`-`5` switch screens (Health shows the `setup doctor` lines,
 `r` refreshes; Models, Checkpoint and Projects are coming soon), arrows or `j`/`k` move, `q` or Esc go back or quit.
-Without a terminal it prints `factory config needs an interactive terminal; use the factory commands instead.` and
-exits 1.
+Long output is cut to the terminal height with a `… N more lines` line, so the prompt stays visible. Without a terminal
+it prints `factory config needs an interactive terminal; use the factory commands instead.` and exits 1.
 
 `sync` finds the agents that already have the harness by our own markers (an `ai-factory` block in the instruction
 file, or our Antigravity rule files) and never installs into a new one.
