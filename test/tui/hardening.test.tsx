@@ -1,11 +1,14 @@
+import { EventEmitter } from "node:events";
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
+import { render as inkRender } from "ink";
 import { cleanup, render } from "ink-testing-library";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Backups } from "../../src/harness/backups.ts";
 import { ConfigApp } from "../../src/tui/ConfigApp.tsx";
-import { bindActions, loadOverview, settle, type TuiActions, type TuiEnv } from "../../src/tui/state.ts";
+import { initialModel, reduce, type Model } from "../../src/tui/navigation.ts";
+import { bindActions, loadOverview, settle, type AgentsOverview, type TuiActions, type TuiEnv } from "../../src/tui/state.ts";
 
 const DOWN = "\u001B[B";
 const ENTER = "\r";
@@ -294,6 +297,147 @@ describe("factory config hardening", () => {
       await app.frame(has("Ran: factory setup install --agent claude-code"));
       await new Promise((r) => setTimeout(r, 100));
       expect(actions.run).toHaveBeenCalledTimes(1);
+    });
+  });
+  describe("only an unmodified y confirms a painted preview", () => {
+    const modified: [string, (stdin: { write: (data: string) => void }) => void][] = [
+      ["Ctrl+Y", (stdin) => stdin.write("\u0019")],
+      ["ESC y in one chunk", (stdin) => stdin.write("\u001By")],
+      ["ESC then y in one tick", (stdin) => (stdin.write("\u001B"), stdin.write("y"))],
+    ];
+    const installed = async (): Promise<AgentsOverview> => ({
+      agents: [{ agent: "claude-code", installed: true }],
+      settings: { preset: "full", style: "mentor" },
+    });
+
+    const cancelled = async (name: string, open1: () => TuiActions, toPreview: (app: ReturnType<typeof open>) => Promise<void>, send: (stdin: { write: (data: string) => void }) => void) => {
+      const actions = open1();
+      const app = open(actions);
+      await toPreview(app);
+      await app.frame(has("Press y to run it"));
+      send(app.stdin);
+      await app.frame(has("Cancelled; nothing changed."));
+      await new Promise((r) => setTimeout(r, 100));
+      expect(actions.run, name).not.toHaveBeenCalled();
+      expect(await tree(home), name).toEqual([]);
+      expect(await tree(join(root, "backups")), name).toEqual([]);
+      cleanup();
+    };
+    const ready = (overview?: () => Promise<AgentsOverview>): TuiActions => ({
+      ...bindActions(env),
+      ...(overview ? { loadOverview: overview } : {}),
+      preview: async () => ({ code: 0, lines: [] }),
+      run: vi.fn(async () => ({ code: 0, lines: [] })),
+    });
+
+    it("Ctrl+Y, Alt+Y and ESC y cancel an install preview instead of running it", async () => {
+      for (const [name, send] of modified) {
+        await cancelled(
+          name,
+          () => ready(),
+          async (app) => {
+            await app.frame(has("> claude-code"));
+            app.stdin.write(ENTER);
+            await app.frame(has("> install"));
+            app.stdin.write(ENTER);
+          },
+          send,
+        );
+      }
+    });
+
+    it("ESC y cancels an uninstall preview instead of running it", async () => {
+      await cancelled(
+        "uninstall",
+        () => ready(installed),
+        async (app) => {
+          await app.frame(has("installed"));
+          app.stdin.write(ENTER);
+          await app.frame(has("> sync"));
+          app.stdin.write(DOWN);
+          await app.frame(has("> uninstall"));
+          app.stdin.write(ENTER);
+        },
+        modified[1]![1],
+      );
+    });
+
+    it("a modified y cancels a preview whose prompt is not painted yet", () => {
+      const key = { upArrow: false, downArrow: false, leftArrow: false, rightArrow: false, return: false, escape: false, tab: false, shift: false, backspace: false, delete: false, ctrl: false, meta: false };
+      const preview: Model = { ...initialModel, view: { kind: "preview", agent: "codex", action: "install", outcome: { code: 0, lines: [] } } };
+      for (const modifier of [{ ctrl: true }, { meta: true }, { super: true }, { hyper: true }, { eventType: "release" as const }]) {
+        const step = reduce(preview, { type: "key", input: "y", key: { ...key, ...modifier } });
+        expect(step.model.view).toEqual({ kind: "list", notice: "Cancelled; nothing changed." });
+      }
+    });
+  });
+
+  describe("under Ink's own throttled rendering", () => {
+    const noop = () => {};
+    class FakeStdin extends EventEmitter {
+      isTTY = true;
+      data: string | null = null;
+      setEncoding = noop; setRawMode = noop; resume = noop; pause = noop; ref = noop; unref = noop;
+      read() {
+        const data = this.data;
+        this.data = null;
+        return data;
+      }
+      write(data: string) {
+        this.data = data;
+        this.emit("readable");
+        this.emit("data", data);
+      }
+    }
+    class FakeTty extends EventEmitter {
+      isTTY = true;
+      columns = 100;
+      frames: string[] = [];
+      write(chunk: unknown, callback?: () => void) {
+        this.frames.push(String(chunk));
+        callback?.();
+        return true;
+      }
+    }
+    const until = async (check: () => boolean) => {
+      for (const deadline = Date.now() + 8000; !check(); await new Promise((r) => setImmediate(r))) {
+        if (Date.now() > deadline) throw new Error("never observed");
+      }
+    };
+
+    it("takes a y only after a written frame carries the prompt, and then runs exactly once", async () => {
+      const stdout = new FakeTty();
+      const stdin = new FakeStdin();
+      let previewed = false;
+      const run = vi.fn(async () => ({ code: 0, lines: [] }));
+      const actions: TuiActions = {
+        ...bindActions(env),
+        preview: async () => {
+          previewed = true;
+          return { code: 0, lines: [] };
+        },
+        run,
+      };
+      // One frame per second, so the prompt frame is held back well after the preview is on the model.
+      const instance = inkRender(<ConfigApp actions={actions} />, { stdout: stdout as never, stdin: stdin as never, stderr: new FakeTty() as never, debug: false, interactive: true, maxFps: 1, exitOnCtrlC: false, patchConsole: false });
+      try {
+        const written = (text: string) => stdout.frames.some((frame) => frame.includes(text));
+        await until(() => written("> claude-code"));
+        stdin.write(ENTER);
+        await until(() => written("> install"));
+        stdin.write(ENTER);
+        await until(() => previewed);
+        expect(written("Press y to run it")).toBe(false);
+        stdin.write("y");
+        await until(() => written("Press y to run it"));
+        expect(run).not.toHaveBeenCalled();
+        stdin.write("y");
+        await until(() => run.mock.calls.length > 0);
+        await new Promise((r) => setTimeout(r, 100));
+        expect(run).toHaveBeenCalledTimes(1);
+      } finally {
+        instance.unmount();
+      }
     });
   });
 });

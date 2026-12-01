@@ -100,7 +100,14 @@ export interface KeyInfo {
   delete: boolean;
   ctrl: boolean;
   meta: boolean;
+  super?: boolean;
+  hyper?: boolean;
+  eventType?: "press" | "repeat" | "release";
 }
+
+/** A confirmation is an unmodified y pressed once; Ctrl+y, Alt+y, ESC y and a key release are other keys, and cancel. */
+export const isConfirm = (input: string, key: KeyInfo): boolean =>
+  input === "y" && !key.ctrl && !key.meta && !key.super && !key.hyper && (key.eventType === undefined || key.eventType === "press");
 
 export interface Model {
   screen: ScreenId;
@@ -177,7 +184,7 @@ function modelsKey(model: Model, input: string, key: KeyInfo): Step | undefined 
     }
     case "preview": {
       const { preview, typed } = modelsView;
-      if (input === "y" && preview.changed && preview.outcome.code === 0) {
+      if (isConfirm(input, key) && preview.changed && preview.outcome.code === 0) {
         // The prompt must have reached the terminal: a y typed before it is neither a confirmation nor a cancel.
         if (!model.painted) return stay(model);
         const { subagent, agent } = preview;
@@ -195,7 +202,7 @@ function modelsKey(model: Model, input: string, key: KeyInfo): Step | undefined 
 function onKey(model: Model, input: string, key: KeyInfo): Step {
   const { view, screen } = model;
   if (view.kind === "preview") {
-    if (input === "y" && view.outcome.code === 0) {
+    if (isConfirm(input, key) && view.outcome.code === 0) {
       if (!model.painted) return stay(model);
       return stay({ ...model, view: { kind: "busy", message: `Running factory setup ${view.action} --agent ${view.agent}...` } }, { kind: "runAgent", agent: view.agent, action: view.action });
     }

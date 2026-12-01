@@ -481,4 +481,47 @@ describe("factory config Models screen", () => {
       expect(await readdir(join(root, "backups"))).toHaveLength(1);
     });
   });
+  describe("only an unmodified y saves a painted preview", () => {
+    const typedPreview = async (app: ReturnType<typeof open>) => {
+      await selectCell(app, "factory-builder", 0);
+      await app.frame(has("[opus]"));
+      app.stdin.write(ENTER);
+      await app.frame(has("current: opus"));
+      app.stdin.write("haiku");
+      await app.frame(has("haiku_"));
+      app.stdin.write(ENTER);
+      await app.frame(has("Press y to save it"));
+    };
+
+    it("Ctrl+Y, Alt+Y and ESC y cancel it, and a fresh preview with a plain y saves once", async () => {
+      await seed();
+      const before = await readFile(settingsFile(), "utf8");
+      const sends: [string, (stdin: { write: (data: string) => void }) => void][] = [
+        ["Ctrl+Y", (stdin) => stdin.write("\u0019")],
+        ["ESC y in one chunk", (stdin) => stdin.write("\u001By")],
+        ["ESC then y in one tick", (stdin) => (stdin.write(ESC), stdin.write("y"))],
+      ];
+      for (const [name, send] of sends) {
+        const actions = bindActions(env);
+        const save = vi.spyOn(actions, "saveModel");
+        const app = open(actions);
+        await typedPreview(app);
+        send(app.stdin);
+        await app.frame(has("Cancelled; nothing changed."));
+        await new Promise((r) => setTimeout(r, 100));
+        expect(save, name).not.toHaveBeenCalled();
+        expect(await readFile(settingsFile(), "utf8"), name).toBe(before);
+        expect(await tree(join(root, "backups")), name).toEqual([]);
+        cleanup();
+      }
+      const actions = bindActions(env);
+      const save = vi.spyOn(actions, "saveModel");
+      const app = open(actions);
+      await typedPreview(app);
+      app.stdin.write("y");
+      await app.frame(has("(undo: factory setup restore"));
+      await new Promise((r) => setTimeout(r, 100));
+      expect(save).toHaveBeenCalledTimes(1);
+    });
+  });
 });
