@@ -60,4 +60,23 @@ describe("the AI provider per role", () => {
       );
     });
   }
+
+  it("refuses maxTurns on a codex role, which has no turn limit, naming the role", async () => {
+    const reviewer = await load((raw) => {
+      raw.reviewers.ux = { provider: "codex", maxTurns: 20 };
+    }).catch((e: unknown) => e);
+    expect((reviewer as Error).message).toBe("codex has no maxTurns setting; remove maxTurns from reviewers.ux");
+    const writer = await load((raw) => {
+      raw.memory = { lessonWriter: { provider: "codex", maxTurns: 4 } };
+    }).catch((e: unknown) => e);
+    expect((writer as Error).message).toBe("codex has no maxTurns setting; remove maxTurns from memory.lessonWriter");
+  });
+
+  it("keeps effort on a codex role, and maxTurns on a claude one", async () => {
+    const config = await load((raw) => {
+      raw.reviewers.security = { provider: "codex", effort: "xhigh" };
+    });
+    expect(config.reviewers.security).toMatchObject({ provider: "codex", effort: "xhigh" });
+    expect(config.reviewers.ux).toMatchObject({ maxTurns: 20 });
+  });
 });

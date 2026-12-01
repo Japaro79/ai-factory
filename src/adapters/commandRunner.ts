@@ -90,31 +90,90 @@ export const runCommand: CommandRunner = async (command, args) => {
   await execFileAsync(start.file, start.args, start.verbatim);
 };
 
+/** How long a timed-out run waits for the kill to finish before it gives up and settles anyway. */
+const KILL_GRACE_MS = 5_000;
+
 /**
- * Like `runCommand`, started the same way and never through a shell, but with stdin, a working folder and a timeout,
- * and it returns the exit code with both outputs instead of rejecting on a non-zero exit.
+ * Stops the process `pid` and everything it started. On Windows `child.kill()` ends only the direct child, which for an
+ * npm shim is `cmd.exe`, so the real program keeps the pipes open: `taskkill /T /F` on that one pid ends its whole
+ * tree and nothing else (never a kill by name). Elsewhere the program itself is the child, so killing it is enough.
+ * Resolves when the kill finished or failed; it never rejects.
  */
-export const runProcess: ProcessRunner = async (command, args, options) => {
-  const start = await startLine(command, args);
-  return new Promise((resolve, reject) => {
-    const child = spawn(start.file, start.args, {
-      cwd: options.cwd,
-      timeout: options.timeoutMs,
-      windowsVerbatimArguments: start.verbatim,
-      windowsHide: true,
-      stdio: ["pipe", "pipe", "pipe"],
-    });
-    let stdout = "";
-    let stderr = "";
-    child.stdout.setEncoding("utf8").on("data", (d: string) => (stdout += d));
-    child.stderr.setEncoding("utf8").on("data", (d: string) => (stderr += d));
-    child.on("error", reject);
-    child.on("close", (code, signal) => {
-      if (code === null) reject(new Error(`${command} was stopped (${signal ?? "unknown signal"}) after at most ${options.timeoutMs} ms`));
-      else resolve({ code, stdout, stderr });
-    });
-    // A program that exits without reading its stdin closes the pipe; that is its answer, not an error of ours.
-    child.stdin.on("error", () => {});
-    child.stdin.end(options.input ?? "");
+export async function killProcessTree(pid: number, child?: { kill(signal?: NodeJS.Signals): boolean }): Promise<void> {
+  if (process.platform !== "win32") {
+    child?.kill("SIGKILL");
+    return;
+  }
+  const taskkill = join(process.env.SystemRoot ?? process.env.windir ?? "C:\\Windows", "System32", "taskkill.exe");
+  await new Promise<void>((done) => {
+    const killer = spawn(taskkill, ["/pid", String(pid), "/T", "/F"], { windowsHide: true, stdio: "ignore" });
+    killer.on("error", () => done());
+    killer.on("close", () => done());
   });
-};
+  // If taskkill could not end it (missing, refused), at least stop the direct child.
+  child?.kill("SIGKILL");
+}
+
+export interface ProcessRunnerDeps {
+  killTree?: (pid: number, child: { kill(signal?: NodeJS.Signals): boolean }) => Promise<void>;
+  killGraceMs?: number;
+}
+
+/**
+ * Builds a runner like `runCommand`, started the same way and never through a shell, but with stdin, a working folder
+ * and a timeout, and it returns the exit code with both outputs instead of rejecting on a non-zero exit. On timeout it
+ * ends the spawned process and its whole tree (see `killProcessTree`) and rejects without waiting for the pipes to
+ * close, so a grandchild that outlives the kill cannot keep the caller waiting.
+ */
+export function createProcessRunner(deps: ProcessRunnerDeps = {}): ProcessRunner {
+  const killTree = deps.killTree ?? killProcessTree;
+  const grace = deps.killGraceMs ?? KILL_GRACE_MS;
+  return async (command, args, options) => {
+    const start = await startLine(command, args);
+    return new Promise((resolve, reject) => {
+      const child = spawn(start.file, start.args, {
+        cwd: options.cwd,
+        windowsVerbatimArguments: start.verbatim,
+        windowsHide: true,
+        stdio: ["pipe", "pipe", "pipe"],
+      });
+      let stdout = "";
+      let stderr = "";
+      let settled = false;
+      const settle = (done: () => void) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        done();
+      };
+      const timer = setTimeout(() => {
+        const timedOut = () => reject(new Error(`${command} was stopped after at most ${options.timeoutMs} ms`));
+        if (settled) return;
+        settled = true;
+        const killed = child.pid === undefined ? Promise.resolve() : killTree(child.pid, child).catch(() => {});
+        // Settle once the kill is done, or after the grace period when it hangs; never wait for `close`.
+        const giveUp = new Promise<void>((r) => setTimeout(r, grace).unref());
+        void Promise.race([killed, giveUp]).then(() => {
+          child.stdout.destroy();
+          child.stderr.destroy();
+          timedOut();
+        });
+      }, options.timeoutMs);
+      child.stdout.setEncoding("utf8").on("data", (d: string) => (stdout += d));
+      child.stderr.setEncoding("utf8").on("data", (d: string) => (stderr += d));
+      child.on("error", (error) => settle(() => reject(error)));
+      child.on("close", (code, signal) =>
+        settle(() => {
+          if (code === null) reject(new Error(`${command} was stopped (${signal ?? "unknown signal"}) after at most ${options.timeoutMs} ms`));
+          else resolve({ code, stdout, stderr });
+        }),
+      );
+      // A program that exits without reading its stdin closes the pipe; that is its answer, not an error of ours.
+      child.stdin.on("error", () => {});
+      child.stdin.end(options.input ?? "");
+    });
+  };
+}
+
+/** The default runner. */
+export const runProcess: ProcessRunner = createProcessRunner();

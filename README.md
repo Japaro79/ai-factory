@@ -257,7 +257,16 @@ structured format.
 - Codex runs the reviewers and the lesson writer only, for now (issue #26). Codex on `specWriter` or `builder` is
   refused when the config loads.
 - Codex roles run `codex exec` with a read-only sandbox, never through a shell, and get the same prompt and answer
-  schema as the Claude ones. A malformed answer is retried once; after that the reviewer counts as failed.
+  schema as the Claude ones. A malformed answer is retried once; after that the reviewer counts as failed. So does any
+  other failure to run codex (a timeout, codex gone after the check, an argument Windows cannot pass safely).
+- On a timeout (30 minutes per session) the factory ends the codex process and everything it started (on Windows
+  `taskkill /T /F` on that one process id, never by name), so a hung codex cannot hold a run or the poll lock.
+- `effort` is passed to codex as its reasoning effort. `maxTurns` has no codex equivalent: the config refuses it on a
+  codex role instead of ignoring it.
+- **Reads are not confined.** `--sandbox read-only` stops codex writing; it does not stop it reading files outside the
+  worktree, and the factory's `readOnlyPaths` list is not applied to codex (it is to the Claude roles). Codex's
+  per-path read rules need its elevated Windows sandbox, which the factory does not set up. Do not point a codex
+  reviewer at issues or patches you do not trust on a machine whose files must stay private.
 - Before `run` or `poll` starts, the factory checks that `codex` is on `PATH` and logged in (`codex login status`).
   If not, nothing starts, and the message names the roles and the fix (`npm i -g @openai/codex`, `codex login`).
 - Codex reports no price, so its calls add nothing to the estimated cost or the per-task budget.

@@ -22,12 +22,15 @@ const claudeSettings = z.object({
   maxTurns: z.number().int().positive(),
 });
 
-/** Codex picks its own default model when none is set; effort and maxTurns are accepted and not used by codex exec. */
+/**
+ * Codex picks its own default model when none is set. `effort` is passed as its reasoning effort. `codex exec` has no
+ * turn limit, so `maxTurns` is refused (loadConfig names the role) instead of being accepted and ignored.
+ */
 const codexSettings = z.object({
   provider: z.literal("codex"),
   model: z.string().optional(),
   effort: effort.optional(),
-  maxTurns: z.number().int().positive().optional(),
+  maxTurns: z.never().optional(),
 });
 
 /** Settings of a read-only role (a reviewer, the lesson writer), which may run on either provider. */
@@ -92,6 +95,7 @@ export async function loadConfig(path: string): Promise<FactoryConfig> {
   const absolute = resolve(path);
   const raw = JSON.parse(await readFile(absolute, "utf8"));
   refuseCodexWriters(raw);
+  refuseCodexMaxTurns(raw);
   const config = configSchema.parse(raw);
   if (!isAbsolute(config.target.repoPath)) {
     config.target.repoPath = resolve(absolute, "..", config.target.repoPath);
@@ -108,6 +112,19 @@ function refuseCodexWriters(raw: unknown): void {
   for (const role of ["builder", "specWriter"] as const) {
     const provider = (raw as Record<string, { provider?: unknown } | undefined> | null)?.[role]?.provider;
     if (provider === "codex") throw new Error(writerOnlyClaude(role));
+  }
+}
+
+/** Refuses `maxTurns` on a role that runs on codex, which has no such limit, naming the role and the fix. */
+function refuseCodexMaxTurns(raw: unknown): void {
+  const root = raw as { reviewers?: Record<string, unknown>; memory?: { lessonWriter?: unknown } } | null;
+  const roles: [string, unknown][] = [
+    ...Object.entries(root?.reviewers ?? {}).map(([lens, settings]): [string, unknown] => [`reviewers.${lens}`, settings]),
+    ["memory.lessonWriter", root?.memory?.lessonWriter],
+  ];
+  for (const [role, settings] of roles) {
+    const s = settings as { provider?: unknown; maxTurns?: unknown } | null | undefined;
+    if (s?.provider === "codex" && s.maxTurns !== undefined) throw new Error(`codex has no maxTurns setting; remove maxTurns from ${role}`);
   }
 }
 
