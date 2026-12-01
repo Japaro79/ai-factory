@@ -195,7 +195,11 @@ outcome (`approved` and sealed, `correction_required` or `needs_decision`). A ch
 `capture --confirm`) work the same way. Add `--criteria <file>` to `review` with a few acceptance criteria, one per
 line (for example the `S#` lines of a feature document; at most 12 lines and 4 KB): every reviewer then answers each
 one with met, not met or unproven, and an unmet criterion blocks approval. Every Checkpoint seal (an approved review or correction) keeps a receipt;
-`factory check receipt [<identity or prefix>] [--json]` shows what it covered, the latest one without an id. See
+`factory check receipt [<identity or prefix>] [--json]` shows what it covered, the latest one without an id.
+Each worktree keeps its own review in progress under the git directory, guarded by a lock that waits for a running
+command and is taken over only when abandoned. A review or correction an older version left in the shared
+`factory-check/pending.json` or `open.json` is not read or migrated (it names no worktree): the "no review waiting"
+message says so, and you run `factory check review` again and delete those files. See
 [harness/README.md](harness/README.md) for everything it installs.
 
 ## Where your data lives

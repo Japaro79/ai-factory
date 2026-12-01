@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { appendFile, mkdir, open, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { appendFile, link, mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { FACTORY_HOME } from "../adapters/projectRegistry.ts";
@@ -35,25 +35,23 @@ export const LOCK_WAIT_MS = 10_000;
 export const STALE_LOCK_MS = 60_000;
 const LOCK_FILE = "pending.lock";
 
-/** Writes through a temporary file in the same folder and a rename, so a reader never sees half a record. */
-async function writeAtomic(path: string, content: string): Promise<void> {
-  await mkdir(dirname(path), { recursive: true });
-  const temp = `${path}.${process.pid}.${randomUUID()}.tmp`;
-  await writeFile(temp, content);
-  // On Windows, a rename over a file another process is reading fails for a moment; retry briefly before giving up.
-  for (let attempt = 0; ; attempt++) {
-    try {
-      return await rename(temp, path);
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code;
-      if (attempt >= 20 || (code !== "EPERM" && code !== "EACCES" && code !== "EBUSY")) {
-        await rm(temp, { force: true });
-        throw error;
-      }
-      await sleep(25);
-    }
-  }
+/** The file operations the lock and the atomic writes use; tests replace single ones to force an interleaving. */
+export interface FsOps {
+  link: typeof link;
+  readFile: typeof readFile;
+  rename: typeof rename;
+  rm: typeof rm;
+  stat: typeof stat;
+  writeFile: typeof writeFile;
 }
+const REAL_OPS: FsOps = { link, readFile, rename, rm, stat, writeFile };
+
+/**
+ * Codes that mean "not now" rather than "never". On Windows a file pending deletion, or one another process has open,
+ * answers EPERM, EACCES or EBUSY instead of EEXIST.
+ */
+const TRANSIENT = new Set(["EEXIST", "EPERM", "EACCES", "EBUSY"]);
+const codeOf = (error: unknown) => (error as NodeJS.ErrnoException).code;
 
 /**
  * Checkpoint's records for one repository: seals of approved changes, the open correction, the pending review and the
@@ -63,14 +61,17 @@ async function writeAtomic(path: string, content: string): Promise<void> {
  */
 export class CheckStore {
   readonly dir: string;
+  private readonly fs: FsOps;
   private worktree?: string;
 
   constructor(
     private readonly repoRoot: string,
     private readonly globalSettings: string = DEFAULT_GLOBAL_SETTINGS,
+    ops: Partial<FsOps> = {},
   ) {
     const common = execFileSync("git", ["rev-parse", "--git-common-dir"], { cwd: repoRoot, encoding: "utf8" }).trim();
     this.dir = join(resolve(repoRoot, common), "factory-check");
+    this.fs = { ...REAL_OPS, ...ops };
   }
 
   /**
@@ -94,6 +95,29 @@ export class CheckStore {
     return this.worktree;
   }
 
+  /** Writes through a temporary file in the same folder and a rename, so a reader never sees half a record. */
+  private async writeAtomic(path: string, content: string): Promise<void> {
+    await mkdir(dirname(path), { recursive: true });
+    const temp = `${path}.${process.pid}.${randomUUID()}.tmp`;
+    try {
+      await this.fs.writeFile(temp, content);
+      // On Windows, a rename over a file another process is reading fails for a moment; retry briefly before giving up.
+      for (let attempt = 0; ; attempt++) {
+        try {
+          return await this.fs.rename(temp, path);
+        } catch (error) {
+          const code = codeOf(error);
+          if (attempt >= 20 || (code !== "EPERM" && code !== "EACCES" && code !== "EBUSY")) throw error;
+          await sleep(25);
+        }
+      }
+    } catch (error) {
+      // A failed write or rename must not leave its temporary file behind.
+      await this.fs.rm(temp, { force: true });
+      throw error;
+    }
+  }
+
   private async write(name: string, content: string): Promise<void> {
     await mkdir(this.dir, { recursive: true });
     await writeFile(join(this.dir, name), content);
@@ -101,35 +125,91 @@ export class CheckStore {
 
   /**
    * Runs `fn` while holding this worktree's lock, so each read-modify-write of its pending review or open correction
-   * starts from the result of the one before. The lock is an exclusively created file, removed when `fn` ends; a lock
-   * older than STALE_LOCK_MS was left by a process that died, and is taken over.
+   * starts from the result of the one before. The lock is a file created whole (its owner token is written to a
+   * temporary file that is then hard-linked into place, so it never exists empty) and removed when `fn` ends, but only
+   * while it still holds this call's token. A lock older than STALE_LOCK_MS was left by a process that died; see
+   * `takeOver`.
    */
   async withLock<T>(fn: () => Promise<T>, waitMs = LOCK_WAIT_MS): Promise<T> {
     const lock = join(this.worktreeDir, LOCK_FILE);
     await mkdir(this.worktreeDir, { recursive: true });
     const deadline = Date.now() + waitMs;
+    const token = `${process.pid}.${randomUUID()}`;
     for (;;) {
-      try {
-        await (await open(lock, "wx")).close();
-        break;
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-      }
-      const age = await stat(lock).then(
+      const busy = await this.create(lock, token);
+      if (!busy) break;
+      const age = await this.fs.stat(lock).then(
         (s) => Date.now() - s.mtimeMs,
         () => 0,
       );
       if (age > STALE_LOCK_MS) {
-        await rm(lock, { force: true });
-        continue;
+        if (await this.takeOver(lock)) continue;
       }
-      if (Date.now() >= deadline) throw new Error("Another factory check command is still updating this review; try again in a moment.");
+      if (Date.now() >= deadline) {
+        // EEXIST means a live holder; any other code that lasted the whole wait is the real problem, so show it.
+        if (codeOf(busy) !== "EEXIST") throw busy;
+        throw new Error("Another factory check command is still updating this review; try again in a moment.");
+      }
       await sleep(20 + Math.floor(Math.random() * 30));
     }
     try {
       return await fn();
     } finally {
-      await rm(lock, { force: true });
+      await this.release(lock, token);
+    }
+  }
+
+  /** Creates `path` holding `token`, atomically and never over an existing file. Returns the transient error when it is held. */
+  private async create(path: string, token: string): Promise<Error | undefined> {
+    const temp = `${path}.${token}.tmp`;
+    await this.fs.writeFile(temp, token);
+    try {
+      await this.fs.link(temp, path);
+      return undefined;
+    } catch (error) {
+      if (!TRANSIENT.has(codeOf(error) ?? "")) throw error;
+      return error as Error;
+    } finally {
+      await this.fs.rm(temp, { force: true });
+    }
+  }
+
+  /** Removes the lock only while it still holds this owner's token: a lock taken over meanwhile belongs to someone else. */
+  private async release(path: string, token: string): Promise<void> {
+    const held = await this.fs.readFile(path, "utf8").catch(() => undefined);
+    if (held === token) await this.fs.rm(path, { force: true, maxRetries: 10, retryDelay: 20 });
+  }
+
+  /**
+   * Removes a lock that looked abandoned. Several waiters can see the same one, and a slow holder can release it and
+   * another waiter take it between that look and the removal, so the takeover is serialized by its own short-lived
+   * lock and never deletes by name: it renames the lock to a name nobody else uses, checks that what it moved really is
+   * stale, and puts it back (a link, which never overwrites) when it moved a live one. True when it removed a stale lock.
+   */
+  private async takeOver(lock: string): Promise<boolean> {
+    const guard = `${lock}.takeover`;
+    const token = `${process.pid}.${randomUUID()}`;
+    const guardBusy = await this.create(guard, token);
+    if (guardBusy) {
+      // The guard lives for a few calls; one that outlived the stale age belonged to a process that died.
+      const age = await this.fs.stat(guard).then((s) => Date.now() - s.mtimeMs, () => 0);
+      if (age > STALE_LOCK_MS) await this.fs.rm(guard, { force: true });
+      return false;
+    }
+    try {
+      const moved = `${lock}.${token}.stale`;
+      try {
+        await this.fs.rename(lock, moved);
+      } catch {
+        return false; // gone already, or still pending deletion: the next attempt looks again
+      }
+      const age = await this.fs.stat(moved).then((s) => Date.now() - s.mtimeMs, () => 0);
+      const stale = age > STALE_LOCK_MS;
+      if (!stale) await this.fs.link(moved, lock).catch(() => undefined);
+      await this.fs.rm(moved, { force: true });
+      return stale;
+    } finally {
+      await this.release(guard, token);
     }
   }
 
@@ -162,7 +242,7 @@ export class CheckStore {
    */
   async writeReceipt(receipt: { identity: string }): Promise<void> {
     if (!/^[0-9a-f]+$/i.test(receipt.identity)) throw new Error(`not a change identity: ${receipt.identity}`);
-    await writeAtomic(join(this.dir, "receipts", `${receipt.identity}.json`), JSON.stringify(receipt, null, 2) + "\n");
+    await this.writeAtomic(join(this.dir, "receipts", `${receipt.identity}.json`), JSON.stringify(receipt, null, 2) + "\n");
   }
 
   /** The receipt of exactly this identity, if one was written. */
@@ -195,6 +275,17 @@ export class CheckStore {
     await writeFile(this.globalSettings, JSON.stringify({ ...current, mode }, null, 2) + "\n");
   }
 
+  /**
+   * Review state an older version kept in the shared folder (`pending.json`, `open.json`), before each worktree got its
+   * own. It is not read and not migrated: it names no worktree, and moving it could hand one worktree's review to
+   * another. Returns the names still there, so a command can say so instead of "nothing waiting".
+   */
+  async legacyState(): Promise<string[]> {
+    const found: string[] = [];
+    for (const name of ["pending.json", "open.json"]) if (await stat(join(this.dir, name)).then(() => true, () => false)) found.push(name);
+    return found;
+  }
+
   /** The correction a review in this worktree asked for, waiting for `factory check confirm`. */
   async openCorrection<T>(): Promise<T | undefined> {
     return readJson<T>(join(this.worktreeDir, "open.json"));
@@ -202,7 +293,7 @@ export class CheckStore {
 
   async setOpenCorrection(value: unknown | undefined): Promise<void> {
     if (value === undefined) return this.removeFiles("open.json");
-    await writeAtomic(join(this.worktreeDir, "open.json"), JSON.stringify(value, null, 2) + "\n");
+    await this.writeAtomic(join(this.worktreeDir, "open.json"), JSON.stringify(value, null, 2) + "\n");
   }
 
   /** The review in this worktree waiting for its subagents' results through `factory check capture`. */
@@ -212,7 +303,7 @@ export class CheckStore {
 
   async setPendingReview(value: unknown | undefined): Promise<void> {
     if (value === undefined) return this.removeFiles("pending.json");
-    await writeAtomic(join(this.worktreeDir, "pending.json"), JSON.stringify(value, null, 2) + "\n");
+    await this.writeAtomic(join(this.worktreeDir, "pending.json"), JSON.stringify(value, null, 2) + "\n");
   }
 
   /** The commit gate review in this worktree waiting for its check-gate result through `factory gate capture`. */
@@ -222,13 +313,13 @@ export class CheckStore {
 
   async setPendingGate(value: unknown | undefined): Promise<void> {
     if (value === undefined) return this.removeFiles("gate-pending.json");
-    await writeAtomic(join(this.worktreeDir, "gate-pending.json"), JSON.stringify(value, null, 2) + "\n");
+    await this.writeAtomic(join(this.worktreeDir, "gate-pending.json"), JSON.stringify(value, null, 2) + "\n");
   }
 
   /** Writes a file a subagent task in this worktree reads (the frozen change, a correction) and returns its path. */
   async writeTaskFile(name: string, content: string): Promise<string> {
     const path = join(this.worktreeDir, name);
-    await writeAtomic(path, content);
+    await this.writeAtomic(path, content);
     return path;
   }
 

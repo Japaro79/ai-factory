@@ -1,10 +1,10 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { existsSync, realpathSync } from "node:fs";
-import { mkdir, mkdtemp, readdir, rm, utimes, writeFile } from "node:fs/promises";
+import { link as realLink, mkdir, mkdtemp, readdir, readFile, rename as realRename, rm, utimes, writeFile, writeFile as realWriteFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { CheckStore, STALE_LOCK_MS } from "../../src/checkpoint/store.ts";
+import { CheckStore, STALE_LOCK_MS, type FsOps } from "../../src/checkpoint/store.ts";
 
 let repo: string;
 let home: string;
@@ -86,5 +86,146 @@ describe("CheckStore.withLock", () => {
     const old = new Date(Date.now() - STALE_LOCK_MS - 5_000);
     await utimes(lock, old, old);
     expect(await store.withLock(async () => "taken over")).toBe("taken over");
+  });
+});
+
+const codeError = (code: string) => Object.assign(new Error(`${code}: injected`), { code });
+const lockPath = (store: CheckStore) => join(store.worktreeDir, "pending.lock");
+const makeStale = async (path: string) => {
+  const old = new Date(Date.now() - STALE_LOCK_MS - 5_000);
+  await utimes(path, old, old);
+};
+
+describe("CheckStore.withLock under contention", () => {
+  it.each(["EPERM", "EACCES", "EBUSY"])("waits on %s, which Windows answers for a lock pending deletion, instead of failing", async (code) => {
+    let refused = 3;
+    const link: FsOps["link"] = async (from, to) => {
+      if (refused-- > 0) throw codeError(code);
+      return realLink(from, to);
+    };
+    const store = new CheckStore(repo, join(home, "check.json"), { link });
+    expect(await store.withLock(async () => "ran")).toBe("ran");
+    expect(refused).toBeLessThan(0);
+    expect(existsSync(lockPath(store))).toBe(false);
+  });
+
+  it("shows the real error when the lock stays unavailable for the whole wait", async () => {
+    const link: FsOps["link"] = async () => {
+      throw codeError("EPERM");
+    };
+    const store = new CheckStore(repo, join(home, "check.json"), { link });
+    await expect(store.withLock(async () => "never", 150)).rejects.toThrow(/EPERM/);
+  });
+
+  it("fails at once on an error that is not about contention", async () => {
+    const link: FsOps["link"] = async () => {
+      throw codeError("ENOSPC");
+    };
+    const store = new CheckStore(repo, join(home, "check.json"), { link });
+    await expect(store.withLock(async () => "never")).rejects.toThrow(/ENOSPC/);
+  });
+
+  it("leaves a lock that another owner now holds when its own section ends", async () => {
+    const store = new CheckStore(repo, join(home, "check.json"));
+    await store.withLock(async () => {
+      // Taken over while this section ran: the file now belongs to someone else.
+      await rm(lockPath(store));
+      await writeFile(lockPath(store), "someone-else");
+    });
+    expect(await readFile(lockPath(store), "utf8")).toBe("someone-else");
+  });
+
+  it("does not leave the owner's temporary file behind", async () => {
+    const store = new CheckStore(repo, join(home, "check.json"));
+    const inside = await store.withLock(async () => readdir(store.worktreeDir));
+    expect(inside).toEqual(["pending.lock"]);
+    expect(await readdir(store.worktreeDir)).toEqual([]);
+  });
+
+  it("lets only one of several waiters take over the same stale lock, and none of them overlap", async () => {
+    const store = new CheckStore(repo, join(home, "check.json"));
+    await mkdir(store.worktreeDir, { recursive: true });
+    await writeFile(lockPath(store), "dead-owner");
+    await makeStale(lockPath(store));
+    let inside = 0;
+    let most = 0;
+    let ran = 0;
+    const section = () =>
+      store.withLock(async () => {
+        inside++;
+        ran++;
+        most = Math.max(most, inside);
+        await new Promise((r) => setTimeout(r, 40));
+        inside--;
+      });
+    await Promise.all(Array.from({ length: 5 }, section));
+    expect(ran).toBe(5);
+    expect(most).toBe(1);
+    expect(await readdir(store.worktreeDir)).toEqual([]);
+  });
+
+  it("puts back a live lock that a slower waiter moved when it thought the lock was stale", async () => {
+    const store: CheckStore = new CheckStore(repo, join(home, "check.json"), {
+      // Between the waiter's look and its rename, the holder released and another command took the lock.
+      rename: async (from, to) => {
+        if (String(from) === lockPath(store)) {
+          await rm(lockPath(store));
+          await writeFile(lockPath(store), "fresh-owner");
+        }
+        return realRename(from, to);
+      },
+    });
+    await mkdir(store.worktreeDir, { recursive: true });
+    await writeFile(lockPath(store), "dead-owner");
+    await makeStale(lockPath(store));
+    await expect(store.withLock(async () => "never", 200)).rejects.toThrow(/still updating this review/);
+    expect(await readFile(lockPath(store), "utf8")).toBe("fresh-owner");
+    expect(await readdir(store.worktreeDir)).toEqual(["pending.lock"]);
+  });
+
+  it("does not take over while another waiter is taking over", async () => {
+    const store = new CheckStore(repo, join(home, "check.json"));
+    await mkdir(store.worktreeDir, { recursive: true });
+    await writeFile(lockPath(store), "dead-owner");
+    await makeStale(lockPath(store));
+    await writeFile(`${lockPath(store)}.takeover`, "other-waiter");
+    await expect(store.withLock(async () => "never", 200)).rejects.toThrow(/still updating this review/);
+    expect(await readFile(lockPath(store), "utf8")).toBe("dead-owner");
+  });
+
+  it("keeps every update when several processes lock the same worktree", async () => {
+    const counter = join(home, "counter");
+    await writeFile(counter, "0");
+    const run = (rounds: number) =>
+      new Promise<number | null>((resolve) => {
+        const worker = join(import.meta.dirname, "fixtures", "lock-worker.ts");
+        spawn(process.execPath, ["--import", "tsx", worker, repo, counter, String(rounds)], { stdio: "ignore" }).on("exit", resolve);
+      });
+    expect(await Promise.all([run(5), run(5), run(5)])).toEqual([0, 0, 0]);
+    expect(await readFile(counter, "utf8")).toBe("15");
+  }, 60_000);
+});
+
+describe("CheckStore atomic writes", () => {
+  it("removes its temporary file when the write fails", async () => {
+    const store = new CheckStore(repo, join(home, "check.json"), {
+      writeFile: async (path, data, options) => {
+        await realWriteFile(path, "partial", options as never);
+        throw codeError("ENOSPC");
+      },
+    });
+    await expect(store.setPendingReview({ n: 1 })).rejects.toThrow(/ENOSPC/);
+    expect(await readdir(store.worktreeDir)).toEqual([]);
+  });
+
+  it("reports review state an older version left in the shared folder, and reads none of it", async () => {
+    const store = new CheckStore(repo, join(home, "check.json"));
+    expect(await store.legacyState()).toEqual([]);
+    await mkdir(store.dir, { recursive: true });
+    await writeFile(join(store.dir, "pending.json"), '{"identity":"old"}');
+    await writeFile(join(store.dir, "open.json"), '{"identity":"old"}');
+    expect(await store.legacyState()).toEqual(["pending.json", "open.json"]);
+    expect(await store.pendingReview()).toBeUndefined();
+    expect(await store.openCorrection()).toBeUndefined();
   });
 });
