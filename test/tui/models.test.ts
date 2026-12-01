@@ -195,4 +195,56 @@ describe("tui models state", () => {
     expect(await actions.loadRoles()).toEqual({ error: "registry unreadable" });
     expect(await actions.loadModels()).toMatchObject({ value: { file: settingsFile() } });
   });
+
+  it("refuses to edit a model when harness.json's root is not a plain object, on preview and on save, writing nothing", async () => {
+    for (const text of ["[]", '["agents"]', '"text"', "7", "true", "null"]) {
+      await writeFile(settingsFile(), text);
+      const preview = await previewModel(env, "factory-builder", "opencode", "x/y");
+      expect(preview.changed).toBe(false);
+      expect(preview.outcome.code).toBe(1);
+      expect(preview.outcome.lines.at(-1)).toEqual({ text: expect.stringContaining("is not an object"), error: true });
+      const saved = await saveModel(env, "factory-builder", "opencode", "x/y");
+      expect(saved.code).toBe(1);
+      expect(saved.lines.at(-1)).toEqual({ text: expect.stringContaining("is not an object"), error: true });
+      expect(await readFile(settingsFile(), "utf8")).toBe(text);
+      expect(await tree(join(root, "backups"))).toEqual([]);
+    }
+  });
+
+  it("says why the table is empty when harness.json is not valid JSON or its root is not an object", async () => {
+    await writeFile(settingsFile(), "{ // mine\n}");
+    expect(await loadModels(env)).toMatchObject({ file: settingsFile(), subagents: [], problem: expect.stringContaining("not valid JSON") });
+    await writeFile(settingsFile(), "[1]");
+    expect(await loadModels(env)).toMatchObject({ subagents: [], problem: expect.stringContaining("not a JSON object") });
+    for (const text of ["", "  \n", "{}"]) {
+      await writeFile(settingsFile(), text);
+      const table = await loadModels(env);
+      expect(table.problem).toBeUndefined();
+      expect(table.subagents.length).toBeGreaterThan(0);
+    }
+  });
+
+  it("names the project, the config file and the kind of problem of an unreadable config, never text from the file", async () => {
+    const example = JSON.parse(await readFile("examples/project.json", "utf8"));
+    const configs: Record<string, string> = {
+      "bad-json": '{"target": "leak-marker-json',
+      "bad-env": JSON.stringify({ ...example, target: { ...example.target, readOnlyPaths: ["${LEAK_MARKER_UNSET}/leak-marker-value"] } }),
+      "bad-schema": JSON.stringify({ ...example, reviewers: { ...example.reviewers, security: { provider: "leak-marker-zod" } } }),
+      "missing": "",
+    };
+    for (const [name, text] of Object.entries(configs)) {
+      const repo = join(root, name);
+      await mkdir(repo);
+      if (text) await writeFile(join(repo, "project.json"), text);
+      await registry.add({ repoPath: repo, configPath: join(repo, "project.json") });
+    }
+    const projects = await loadRoles(env);
+    const errors = Object.fromEntries(projects.map((p) => [p.name, p.error]));
+    const at = (name: string) => `${name} (${join(root, name, "project.json")})`;
+    expect(errors["bad-json"]).toBe(`Project ${at("bad-json")}: the config is not valid JSON.`);
+    expect(errors["bad-env"]).toBe(`Project ${at("bad-env")}: the config uses an unset variable LEAK_MARKER_UNSET.`);
+    expect(errors["bad-schema"]).toBe(`Project ${at("bad-schema")}: the config is not a valid config.`);
+    expect(errors["missing"]).toBe(`Project ${at("missing")}: the config cannot be read (ENOENT).`);
+    for (const project of projects) expect(JSON.stringify(project)).not.toContain("leak-marker");
+  });
 });

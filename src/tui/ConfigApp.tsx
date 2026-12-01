@@ -1,5 +1,5 @@
 import { Box, useApp, useInput, useStdout } from "ink";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { AgentId } from "../harness/rules.ts";
 import { columnStepForKey, editValue, moveSelection, nextScreen, outputBudget, printable, SCREENS, screenForKey, stepForKey, terminalRows, type ScreenId } from "./navigation.ts";
 import { AgentsScreen, type AgentsView } from "./screens/AgentsScreen.tsx";
@@ -37,6 +37,21 @@ function useRows(): number {
 }
 
 /**
+ * State that is also kept in a ref written at once. Ink hands every key of one stdin chunk to the handler before it
+ * renders again, so a handler that read the rendered state would act on a view an earlier key of the chunk already left.
+ * The handlers read the ref instead, so each key sees what the key before it did.
+ */
+function useLiveState<T>(initial: T): [T, (next: T) => void, { readonly current: T }] {
+  const [value, setValue] = useState(initial);
+  const live = useRef(value);
+  const set = useCallback((next: T) => {
+    live.current = next;
+    setValue(next);
+  }, []);
+  return [value, set, live];
+}
+
+/**
  * The container of `factory config`: it owns the state, reads the keys and calls the state actions. The screens only
  * render the props it passes. A writing action always shows its dry run first and runs only after `y`.
  */
@@ -48,13 +63,13 @@ export function ConfigApp({ actions, onQuit }: ConfigAppProps) {
   const [settings, setSettings] = useState<Settings>();
   const [agentsError, setAgentsError] = useState<string>();
   const [selected, setSelected] = useState(0);
-  const [view, setView] = useState<AgentsView>({ kind: "list" });
+  const [view, setView, liveView] = useLiveState<AgentsView>({ kind: "list" });
   const [health, setHealth] = useState<Outcome>();
   const [models, setModels] = useState<Loaded<ModelsTable>>();
   const [roles, setRoles] = useState<Loaded<ProjectRoles[]>>();
   const [modelRow, setModelRow] = useState(0);
   const [modelColumn, setModelColumn] = useState(0);
-  const [modelsView, setModelsView] = useState<ModelsView>({ kind: "list" });
+  const [modelsView, setModelsView, liveModelsView] = useLiveState<ModelsView>({ kind: "list" });
 
   // Never rejects: a read that fails becomes a message, so the screen never stays on "Reading" or "busy".
   const reloadAgents = useCallback(async () => {
@@ -105,12 +120,15 @@ export function ConfigApp({ actions, onQuit }: ConfigAppProps) {
   };
 
   /** Applies one key to the editor from its latest state, so keys typed faster than a render are all kept. */
-  const editText = (key: Parameters<typeof editValue>[2]) =>
-    setModelsView((current) => (current.kind === "edit" ? { ...current, ...editValue(current.text, current.selected, key) } : current));
+  const editText = (key: Parameters<typeof editValue>[2]) => {
+    const current = liveModelsView.current;
+    if (current.kind === "edit") setModelsView({ ...current, ...editValue(current.text, current.selected, key) });
+  };
 
   /** The keys of the Models screen while it is not on its table; true when the key was taken. */
   const modelsKeys = (input: string, key: Parameters<Parameters<typeof useInput>[0]>[1]): boolean => {
     const back = (notice?: string) => setModelsView({ kind: "list", notice });
+    const modelsView = liveModelsView.current;
     switch (modelsView.kind) {
       case "list":
         return false;
@@ -157,7 +175,12 @@ export function ConfigApp({ actions, onQuit }: ConfigAppProps) {
     }
   };
 
+  // The row of the Models table, kept inside it however a reload changed its length.
+  const rowCount = models?.value?.subagents.length ?? 0;
+  const row = Math.min(modelRow, Math.max(0, rowCount - 1));
+
   useInput((input, key) => {
+    const view = liveView.current;
     // A preview runs only on y; every other key cancels it, writing nothing.
     if (view.kind === "preview") {
       if (input === "y" && view.outcome.code === 0) {
@@ -209,13 +232,15 @@ export function ConfigApp({ actions, onQuit }: ConfigAppProps) {
       const table = models.value;
       const step = stepForKey(input, key);
       const columnStep = columnStepForKey(input, key);
-      if (step) setModelRow((row) => moveSelection(row, step, table.subagents.length));
+      if (step) setModelRow(moveSelection(row, step, table.subagents.length));
       else if (columnStep) setModelColumn((column) => moveSelection(column, columnStep, table.agents.length));
       else if (key.return) {
-        const row = table.subagents[modelRow]!;
-        const agent = table.agents[modelColumn]!;
-        const current = row.models[agent];
-        setModelsView({ kind: "edit", subagent: row.name, agent, current, text: current ?? "", selected: current !== undefined });
+        const entry = table.subagents[row];
+        const agent = table.agents[modelColumn];
+        if (entry && agent) {
+          const current = entry.models[agent];
+          setModelsView({ kind: "edit", subagent: entry.name, agent, current, text: current ?? "", selected: current !== undefined });
+        }
       } else if (input === "p") {
         setRoles(undefined);
         setModelsView({ kind: "roles" });
@@ -236,7 +261,7 @@ export function ConfigApp({ actions, onQuit }: ConfigAppProps) {
           <ModelsScreen
             table={models}
             roles={roles}
-            selected={modelRow}
+            selected={row}
             column={modelColumn}
             view={modelsView}
             maxLines={outputBudget(rows, RESERVED_ROWS.models)}

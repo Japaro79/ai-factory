@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promis
 import { homedir, tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import { cleanup, render } from "ink-testing-library";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ProjectRegistry } from "../../src/adapters/projectRegistry.ts";
 import { Backups } from "../../src/harness/backups.ts";
 import { ConfigApp } from "../../src/tui/ConfigApp.tsx";
@@ -64,8 +64,11 @@ async function frameWhere(lastFrame: () => string | undefined, check: (frame: st
   }
 }
 const has = (text: string) => (frame: string) => frame.includes(text);
-/** The frame with the terminal's line wrapping undone, for long paths the 100-column test terminal wraps. */
+/** The frame with the terminal's line wrapping undone, for text the 100-column test terminal wraps. */
 const unwrapped = (frame: string) => frame.replace(/[ \t]*\n[ \t]*/g, " ");
+/** No whitespace at all: a long path wrapped anywhere (even inside it) still matches, whatever the temp folder length. */
+const squash = (text: string) => text.replace(/\s+/g, "");
+const showsText = (frame: string, text: string) => expect(squash(frame)).toContain(squash(text));
 
 function open(actions: TuiActions = bindActions(env)) {
   const app = render(<ConfigApp actions={actions} />);
@@ -97,7 +100,7 @@ describe("factory config Models screen", () => {
     app.stdin.write("2");
     const frame = await app.frame(has("factory-builder"));
     expect(frame).toMatch(/\[2 Models\]/);
-    expect(frame).toContain(`Subagent models (${settingsFile()})`);
+    showsText(frame, `Subagent models (${settingsFile()})`);
     expect(frame).toMatch(/claude-code\s+opencode\s+antigravity/);
     expect(frame).toMatch(/factory-builder\s+opus\s+default\s+default/);
     expect(frame).toMatch(/factory-explorer\s+default\s+default\s+default/);
@@ -118,9 +121,9 @@ describe("factory config Models screen", () => {
     app.stdin.write(ENTER);
     const preview = unwrapped(await app.frame(has("Press y to save it")));
     expect(preview).toContain("factory-explorer on opencode: default -> x/y");
-    expect(preview).toContain(`File: ${settingsFile()}`);
+    showsText(preview, `File: ${settingsFile()}`);
     expect(preview).toContain("A backup is taken first; undo with factory setup restore <id>.");
-    expect(preview).toContain(`would store x/y in ${settingsFile()}`);
+    showsText(preview, `would store x/y in ${settingsFile()}`);
     app.stdin.write("y");
     const result = unwrapped(await app.frame(has("(undo: factory setup restore")));
     expect(result).toContain("factory setup sync applies it to the installed agents");
@@ -187,7 +190,7 @@ describe("factory config Models screen", () => {
     app.stdin.write(ENTER);
     const preview = unwrapped(await app.frame(has("Press y to save it")));
     expect(preview).toContain("factory-builder on claude-code: opus -> sonnet-5 (nothing written)");
-    expect(preview).toContain(`would store sonnet-5 in ${settingsFile()}`);
+    showsText(preview, `would store sonnet-5 in ${settingsFile()}`);
     expect(preview).not.toContain("opussonnet");
   });
 
@@ -230,7 +233,7 @@ describe("factory config Models screen", () => {
     const frame = await app.frame(has("Press y to run it"));
     expect(frame).toMatch(/\[1 Agents\]/);
     expect(frame).toContain("Preview: factory setup sync --agent opencode --dry-run");
-    expect(unwrapped(frame)).toMatch(/opencode: would write .*opencode\.json/);
+    expect(squash(frame)).toMatch(/opencode:wouldwrite.*opencode\.json/);
     // The sync preview wrote nothing.
     expect(await tree(join(root, "backups"))).toEqual(backups);
   });
@@ -252,7 +255,7 @@ describe("factory config Models screen", () => {
     app.stdin.write("p");
     const frame = await app.frame(has("reviewers.security"));
     expect(frame).toContain("AI per factory role (read-only)");
-    expect(unwrapped(frame)).toContain(`Project repo: ${configPath}`);
+    showsText(frame, `Project repo: ${configPath}`);
     expect(frame).toMatch(/specWriter\s+claude\s+claude-opus-5-5/);
     expect(frame).toMatch(/reviewers\.security\s+codex\s+codex default/);
     expect(frame).toMatch(/memory\.lessonWriter\s+claude\s+claude-sonnet-5-5/);
@@ -265,5 +268,141 @@ describe("factory config Models screen", () => {
     expect(await tree(join(root, "backups"))).toEqual([]);
     app.stdin.write("p");
     await app.frame(has("Subagent models"));
+  });
+
+  it("keeps a valid selection after the last model of a subagent the harness no longer ships is cleared", async () => {
+    await writeFile(settingsFile(), JSON.stringify({ agents: { "old-helper": { "claude-code": "x" } } }));
+    const app = open();
+    await selectCell(app, "old-helper", 0);
+    await app.frame(has("[x]"));
+    app.stdin.write(ENTER);
+    await app.frame(has("current: x"));
+    app.stdin.write("\u007F");
+    await app.frame(has("Model for old-helper on claude-code: _"));
+    app.stdin.write(ENTER);
+    await app.frame(has("Press y to save it"));
+    app.stdin.write("y");
+    await app.frame(has("(undo: factory setup restore"));
+    app.stdin.write("x");
+    const frame = await app.frame((f) => f.includes("Subagent models") && !f.includes("old-helper"));
+    expect(frame).toMatch(/^> /m);
+    app.stdin.write(ENTER);
+    await app.frame(has("Model for "));
+  });
+
+  it("does not throw on Enter when the table has no rows", async () => {
+    await writeFile(settingsFile(), "{ // mine\n}");
+    const app = open();
+    await app.frame(has("> claude-code"));
+    app.stdin.write("2");
+    await app.frame((f) => squash(f).includes("notvalidJSON"));
+    app.stdin.write(ENTER);
+    await new Promise((r) => setTimeout(r, 100));
+    const frame = app.lastFrame() ?? "";
+    expect(frame).toContain("Subagent models");
+    expect(frame).not.toContain("Model for ");
+  });
+
+  it("says harness.json is not valid JSON or not an object instead of showing every model as default", async () => {
+    for (const [text, problem] of [
+      ["{ // mine\n}", "not valid JSON"],
+      ["[1, 2]", "not a JSON object"],
+    ] as const) {
+      await writeFile(settingsFile(), text);
+      const app = open();
+      await app.frame(has("> claude-code"));
+      app.stdin.write("2");
+      const frame = await app.frame((f) => squash(f).includes(squash(problem)));
+      showsText(frame, settingsFile());
+      expect(frame).not.toContain("default");
+      expect(frame).not.toContain("factory-builder");
+      cleanup();
+    }
+  });
+
+  describe("keys of one stdin chunk act on the state the key before left", () => {
+    const toPreview = async (app: ReturnType<typeof open>, typed: string) => {
+      await selectCell(app, "factory-builder", 0);
+      await app.frame(has("[opus]"));
+      app.stdin.write(ENTER);
+      await app.frame(has("current: opus"));
+      app.stdin.write(typed);
+      await app.frame(has(`${typed}_`));
+      app.stdin.write(ENTER);
+      await app.frame(has("Press y to save it"));
+    };
+
+    it("a key that cancels the preview is not followed by a save in the same chunk", async () => {
+      for (const cancel of ["\u007F", DOWN]) {
+        await seed();
+        const before = await readFile(settingsFile(), "utf8");
+        const actions = bindActions(env);
+        const save = vi.spyOn(actions, "saveModel");
+        const app = open(actions);
+        await toPreview(app, "haiku");
+        app.stdin.write(`${cancel}y`);
+        await app.frame(has("Cancelled; nothing changed."));
+        await new Promise((r) => setTimeout(r, 100));
+        expect(save).not.toHaveBeenCalled();
+        expect(await readFile(settingsFile(), "utf8")).toBe(before);
+        expect(await tree(join(root, "backups"))).toEqual([]);
+        cleanup();
+      }
+    });
+
+    it("a second y in the same chunk saves nothing more", async () => {
+      await seed();
+      const actions = bindActions(env);
+      const save = vi.spyOn(actions, "saveModel");
+      const app = open(actions);
+      await toPreview(app, "haiku");
+      app.stdin.write(`y${DOWN}y`);
+      await app.frame(has("(undo: factory setup restore"));
+      await new Promise((r) => setTimeout(r, 100));
+      expect(save).toHaveBeenCalledTimes(1);
+      expect(await readdir(join(root, "backups"))).toHaveLength(1);
+    });
+
+    it("the editor applies a clear and the Enter after it from one chunk", async () => {
+      await seed();
+      const app = open();
+      await selectCell(app, "factory-builder", 0);
+      await app.frame(has("[opus]"));
+      app.stdin.write(ENTER);
+      await app.frame(has("current: opus"));
+      app.stdin.write("\u007F\r");
+      const cleared = unwrapped(await app.frame(has("Press y to save it")));
+      expect(cleared).toContain("factory-builder on claude-code: opus -> default");
+    });
+  });
+
+  it("shows a registered project's unreadable config by project, file and kind of problem, never by its contents", async () => {
+    const example = JSON.parse(await readFile("examples/project.json", "utf8"));
+    const configs: [string, string][] = [
+      ["bad-json", '{"target": "leak-marker-json'],
+      ["bad-env", JSON.stringify({ ...example, target: { ...example.target, readOnlyPaths: ["${LEAK_MARKER_UNSET}/leak-marker-value"] } })],
+      ["bad-schema", JSON.stringify({ ...example, reviewers: { ...example.reviewers, security: { provider: "leak-marker-zod" } } })],
+    ];
+    const paths: string[] = [];
+    for (const [name, text] of configs) {
+      const repo = join(root, name);
+      await mkdir(repo);
+      const configPath = join(repo, "project.json");
+      await writeFile(configPath, text);
+      paths.push(configPath);
+      await registry.add({ repoPath: repo, configPath });
+    }
+    const app = open();
+    await app.frame(has("> claude-code"));
+    app.stdin.write("2");
+    await app.frame(has("Subagent models"));
+    app.stdin.write("p");
+    const frame = await app.frame(has("bad-schema"));
+    expect(frame).not.toContain("leak-marker");
+    const flat = squash(frame);
+    expect(flat).toContain(squash(`Projectbad-json:${paths[0]}`));
+    expect(flat).toContain("notvalidJSON");
+    expect(flat).toContain("unsetvariableLEAK_MARKER_UNSET");
+    expect(flat).toContain("notavalidconfig");
   });
 });

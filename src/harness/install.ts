@@ -36,10 +36,11 @@ export async function agentModels(file: string): Promise<AgentModels> {
 /**
  * harness.json with one subagent model set, or cleared when the model is undefined: the same result as editing the file
  * by hand. Clearing drops the subagent's entry once it is empty, and `agents` once that is empty, so setting then
- * clearing gives the file back. A non-object `agents` or subagent entry is refused, never overwritten.
+ * clearing gives the file back. A non-object root, `agents` or subagent entry is refused, never overwritten.
  */
 export function withAgentModel(settings: Record<string, any>, subagent: string, agent: AgentId, model: string | undefined): Record<string, any> {
   const isObject = (value: unknown) => typeof value === "object" && value !== null && !Array.isArray(value);
+  if (!isObject(settings)) throw new Error("harness.json: the root is not an object; fix it by hand first.");
   if (settings.agents !== undefined && !isObject(settings.agents)) throw new Error('harness.json: "agents" is not an object; fix it by hand first.');
   const agents: AgentModels = { ...(settings.agents ?? {}) };
   if (agents[subagent] !== undefined && !isObject(agents[subagent])) throw new Error(`harness.json: "agents.${subagent}" is not an object; fix it by hand first.`);

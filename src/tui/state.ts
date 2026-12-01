@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises";
 import type { ProjectEntry } from "../adapters/projectRegistry.ts";
 import { loadConfig, providerOf, type ProviderName } from "../config.ts";
 import type { Backups } from "../harness/backups.ts";
@@ -167,6 +168,22 @@ export interface ModelsTable {
   file: string;
   agents: ModelAgent[];
   subagents: { name: string; models: Partial<Record<AgentId, string>> }[];
+  /** Why the table is empty: harness.json cannot be read as the settings object, so no model is shown as default. */
+  problem?: string;
+}
+
+/** Why harness.json cannot be edited as the settings object (not valid JSON, or a root that is not an object), if so. */
+async function harnessProblem(file: string): Promise<string | undefined> {
+  const text = await readFile(file, "utf8").catch(() => "");
+  if (!text.trim()) return undefined;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return `${file} is not valid JSON; fix it by hand (comments and trailing commas are not allowed).`;
+  }
+  const plain = typeof parsed === "object" && parsed !== null && !Array.isArray(parsed);
+  return plain ? undefined : `${file} is not a JSON object; fix it by hand.`;
 }
 
 /**
@@ -175,6 +192,8 @@ export interface ModelsTable {
  */
 export async function loadModels(env: TuiEnv): Promise<ModelsTable> {
   const file = settingsFileOf(env);
+  const problem = await harnessProblem(file);
+  if (problem) return { file, agents: [...MODEL_AGENTS], subagents: [], problem };
   const models = await agentModels(file);
   const shipped = (await renderAgents(env.planOptions?.harnessDir ?? HARNESS_DIR)).map((a) => a.name);
   const names = [...shipped, ...Object.keys(models).filter((name) => !shipped.includes(name))];
@@ -243,6 +262,21 @@ export interface ProjectRoles {
 }
 
 /**
+ * What went wrong with a project config, by project, file and kind of problem only: a parse or validation message can
+ * quote the file's values, so no text from the file is ever shown.
+ */
+function configProblem(name: string, configPath: string, error: unknown): string {
+  const code = (error as NodeJS.ErrnoException | undefined)?.code;
+  const unset = error instanceof Error ? /^environment variable (\w+) is not set/.exec(error.message)?.[1] : undefined;
+  const kind =
+    typeof code === "string" ? `cannot be read (${code})`
+    : error instanceof SyntaxError ? "is not valid JSON"
+    : unset ? `uses an unset variable ${unset}`
+    : "is not a valid config";
+  return `Project ${name} (${configPath}): the config ${kind}.`;
+}
+
+/**
  * The provider and model of each factory role, per registered project, read through loadConfig (Claude when the config
  * names no provider). Read-only: there is no project-config writer, so the screen shows the file and the key to edit.
  */
@@ -267,7 +301,7 @@ export async function loadRoles(env: TuiEnv): Promise<ProjectRoles[]> {
         ],
       });
     } catch (error) {
-      result.push({ ...entry, error: messageOf(error) });
+      result.push({ ...entry, error: configProblem(project.name, project.configPath, error) });
     }
   }
   return result;

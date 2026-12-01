@@ -105,7 +105,16 @@ export function ModelsScreen(props: ModelsScreenProps) {
 function ModelsTableView({ table, selected, column, maxLines, notice }: ModelsScreenProps & { notice?: string }) {
   if (!table) return <Text>Reading harness.json...</Text>;
   if (table.error !== undefined) return <Text color="red">Could not read the subagent models: {table.error}</Text>;
-  const { file, agents, subagents } = table.value;
+  const { file, agents, subagents, problem } = table.value;
+  if (problem) {
+    return (
+      <Box flexDirection="column">
+        <Text bold>{`Subagent models (${file})`}</Text>
+        <Text color="red">{problem}</Text>
+        <Text dimColor>Models cannot be shown or edited until the file is fixed. Fix it by hand, then open factory config again. p still shows the AI per factory role.</Text>
+      </Box>
+    );
+  }
   const width = Math.max(...subagents.map((s) => s.name.length), "subagent".length) + 2;
   const { start, end } = windowAround(subagents.length, selected, maxLines ?? subagents.length);
   return (
@@ -139,7 +148,7 @@ function RolesView({ roles, maxLines }: { roles?: Loaded<ProjectRoles[]>; maxLin
     const lines: OutputLine[] = [];
     for (const project of roles.value) {
       lines.push({ text: `Project ${project.name}: ${project.configPath}`, error: false });
-      if (project.error !== undefined) lines.push({ text: `  could not read it: ${project.error}`, error: true });
+      if (project.error !== undefined) lines.push({ text: `  ${project.error}`, error: true });
       const width = Math.max(0, ...(project.roles ?? []).map((r) => r.role.length)) + 2;
       for (const r of project.roles ?? []) lines.push({ text: `  ${r.role.padEnd(width)}${r.provider.padEnd(8)}${r.model}`, error: false });
     }

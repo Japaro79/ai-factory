@@ -135,6 +135,46 @@ describe("factory config hardening", () => {
     expect(await readFile(settingsFile(), "utf8")).toBe(JSON.stringify({ style: "loud" }));
   });
 
+  describe("keys of one stdin chunk act on the state the key before left", () => {
+    const toInstallPreview = async (app: ReturnType<typeof open>) => {
+      await app.frame(has("> claude-code"));
+      app.stdin.write(DOWN);
+      await app.frame(has("> codex"));
+      app.stdin.write(ENTER);
+      await app.frame(has("> install"));
+      app.stdin.write(ENTER);
+      await app.frame(has("Press y to run it"));
+    };
+
+    it("a key that cancels the preview is not followed by a run in the same chunk", async () => {
+      for (const cancel of ["\u007F", DOWN]) {
+        const actions = bindActions(env);
+        const run = vi.spyOn(actions, "run");
+        const app = open(actions);
+        await toInstallPreview(app);
+        app.stdin.write(`${cancel}y`);
+        await app.frame(has("Cancelled; nothing changed."));
+        await new Promise((r) => setTimeout(r, 100));
+        expect(run).not.toHaveBeenCalled();
+        expect(await tree(home)).toEqual([]);
+        expect(await tree(join(root, "backups"))).toEqual([]);
+        cleanup();
+      }
+    });
+
+    it("a second y in the same chunk runs nothing more", async () => {
+      const actions = bindActions(env);
+      const run = vi.spyOn(actions, "run");
+      const app = open(actions);
+      await toInstallPreview(app);
+      app.stdin.write(`y${DOWN}y`);
+      await app.frame(has("(undo: factory setup restore"));
+      await new Promise((r) => setTimeout(r, 100));
+      expect(run).toHaveBeenCalledTimes(1);
+      expect(await readdir(join(root, "backups"))).toHaveLength(1);
+    });
+  });
+
   it("refreshes Health after a real write, and on r", async () => {
     const actions = bindActions(env);
     const loadHealth = vi.spyOn(actions, "loadHealth");

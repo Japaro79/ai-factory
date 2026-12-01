@@ -79,11 +79,14 @@ Claude Code, OpenCode and Antigravity, or `default` (Codex has no subagent files
 `h`/`l` pick the agent; Enter opens an inline editor with the current value selected, so the first key replaces it and
 Backspace clears it (Enter previews, Esc cancels, an empty value clears the entry). The
 preview shows the old and new value and the file; only `y` saves it, through the same harness.json writer as `--style`
-and `--preset`, with a backup and the `factory setup restore <id>` line, and the file ends up as if edited by hand.
+and `--preset`, with a backup and the `factory setup restore <id>` line, and the file ends up as if edited by hand. A harness.json that is not valid JSON, or whose root is not an object, is shown as such
+instead of a table of defaults, and a model edit is refused without writing or backing up anything.
 `factory setup sync` applies a saved model to the installed agents; `s` after a save opens its dry run on the Agents
 screen. `p` shows the provider and model of each factory role (spec writer, builder, reviewers, lesson writer) of every
 registered project, Claude when none is named. That view is read-only: there is no project-config writer yet, so edit
-`<role>.provider` and `<role>.model` in the project config file it shows.
+`<role>.provider` and `<role>.model` in the project config file it shows. A config that cannot be loaded is
+reported by project, file and kind of problem (cannot be read, not valid JSON, unset variable, not a valid config),
+never with text from the file.
 
 `sync` finds the agents that already have the harness by our own markers (an `ai-factory` block in the instruction
 file, or our Antigravity rule files) and never installs into a new one.
