@@ -1,6 +1,6 @@
 import { execFileSync, spawn } from "node:child_process";
 import { existsSync, realpathSync } from "node:fs";
-import { link as realLink, mkdir, mkdtemp, readdir, readFile, rename as realRename, rm, stat as realStat, utimes, writeFile, writeFile as realWriteFile } from "node:fs/promises";
+import { link as realLink, mkdir, open as realOpen, mkdtemp, readdir, readFile, readFile as realReadFile, rename as realRename, rm, rm as realRm, stat as realStat, utimes, writeFile, writeFile as realWriteFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -103,17 +103,22 @@ describe("CheckStore.withLock under contention", () => {
       if (refused-- > 0) throw codeError(code);
       return realLink(from, to);
     };
-    const store = new CheckStore(repo, join(home, "check.json"), { link });
+    // Without links the lock falls back to an exclusive create, which Windows refuses the same way.
+    const open = (async (...args: Parameters<FsOps["open"]>) => {
+      if (refused >= 0) throw codeError(code);
+      return realOpen(...args);
+    }) as FsOps["open"];
+    const store = new CheckStore(repo, join(home, "check.json"), { link, open });
     expect(await store.withLock(async () => "ran")).toBe("ran");
     expect(refused).toBeLessThan(0);
     expect(existsSync(lockPath(store))).toBe(false);
   });
 
   it("shows the real error when the lock stays unavailable for the whole wait", async () => {
-    const link: FsOps["link"] = async () => {
+    const fail = async () => {
       throw codeError("EPERM");
     };
-    const store = new CheckStore(repo, join(home, "check.json"), { link });
+    const store = new CheckStore(repo, join(home, "check.json"), { link: fail, open: fail as FsOps["open"] });
     await expect(store.withLock(async () => "never", 150)).rejects.toThrow(/EPERM/);
   });
 
@@ -249,5 +254,139 @@ describe("CheckStore atomic writes", () => {
     expect(await store.legacyState()).toEqual(["pending.json", "open.json"]);
     expect(await store.pendingReview()).toBeUndefined();
     expect(await store.openCorrection()).toBeUndefined();
+  });
+});
+
+describe("CheckStore.withLock hardening", () => {
+  it("removes the lock's temporary file when its write fails", async () => {
+    const store = new CheckStore(repo, join(home, "check.json"), {
+      writeFile: async (path, data, options) => {
+        await realWriteFile(path, "partial", options as never);
+        throw codeError("ENOSPC");
+      },
+    });
+    await expect(store.withLock(async () => "never")).rejects.toThrow(/ENOSPC/);
+    expect(await readdir(store.worktreeDir)).toEqual([]);
+  });
+
+  it("is not wedged by one EBUSY removing the temporary file", async () => {
+    let failed = false;
+    const store = new CheckStore(repo, join(home, "check.json"), {
+      rm: (async (path: string, options?: object) => {
+        if (String(path).endsWith(".tmp") && !failed) {
+          failed = true;
+          throw codeError("EBUSY");
+        }
+        return realRm(path, options);
+      }) as FsOps["rm"],
+    });
+    expect(await store.withLock(async () => "ran")).toBe("ran");
+    expect(failed).toBe(true);
+    expect(await readdir(store.worktreeDir)).toEqual([]);
+  });
+
+  it.each(["EPERM", "EISDIR", "ENOTSUP", "ENOSYS"])("locks without hard links (%s), one waiter at a time", async (code) => {
+    const link: FsOps["link"] = async () => {
+      throw codeError(code);
+    };
+    const store = new CheckStore(repo, join(home, "check.json"), { link });
+    let inside = 0;
+    let most = 0;
+    const section = () =>
+      store.withLock(async () => {
+        inside++;
+        most = Math.max(most, inside);
+        expect(await readFile(lockPath(store), "utf8")).toMatch(/^\d+\./);
+        await new Promise((r) => setTimeout(r, 30));
+        inside--;
+      });
+    await Promise.all([section(), section(), section()]);
+    expect(most).toBe(1);
+    expect(await readdir(store.worktreeDir)).toEqual([]);
+  });
+
+  it("releases only its own lock when there are no hard links", async () => {
+    const link: FsOps["link"] = async () => {
+      throw codeError("ENOTSUP");
+    };
+    const store = new CheckStore(repo, join(home, "check.json"), { link });
+    await store.withLock(async () => {
+      await rm(lockPath(store));
+      await writeFile(lockPath(store), "someone-else");
+    });
+    expect(await readFile(lockPath(store), "utf8")).toBe("someone-else");
+  });
+
+  it("takes over a stale lock when there are no hard links", async () => {
+    const link: FsOps["link"] = async () => {
+      throw codeError("ENOSYS");
+    };
+    const store = new CheckStore(repo, join(home, "check.json"), { link });
+    await mkdir(store.worktreeDir, { recursive: true });
+    await writeFile(lockPath(store), "");
+    await makeStale(lockPath(store));
+    expect(await store.withLock(async () => "taken over")).toBe("taken over");
+    expect(await readdir(store.worktreeDir)).toEqual([]);
+  });
+
+  it("does not treat every error as contention: an unrelated one fails well before the wait ends", async () => {
+    const link: FsOps["link"] = async () => {
+      throw codeError("EIO");
+    };
+    const store = new CheckStore(repo, join(home, "check.json"), { link });
+    const started = Date.now();
+    await expect(store.withLock(async () => "never", 5_000)).rejects.toThrow(/EIO/);
+    expect(Date.now() - started).toBeLessThan(2_000);
+  });
+
+  it("never overwrites a lock a third command created while a live one was being put back", async () => {
+    let once = true;
+    const store: CheckStore = new CheckStore(repo, join(home, "check.json"), {
+      rename: async (from, to) => {
+        if (String(from) === lockPath(store) && once) {
+          await rm(lockPath(store));
+          await writeFile(lockPath(store), "fresh-owner");
+        }
+        return realRename(from, to);
+      },
+      // After the live lock was moved away and looked at, a third command takes the free name.
+      stat: (async (path: string) => {
+        const real = await realStat(path);
+        if (String(path).endsWith(".stale") && once) {
+          once = false;
+          await writeFile(lockPath(store), "third-owner");
+        }
+        return real;
+      }) as FsOps["stat"],
+    });
+    await mkdir(store.worktreeDir, { recursive: true });
+    await writeFile(lockPath(store), "dead-owner");
+    await makeStale(lockPath(store));
+    await expect(store.withLock(async () => "never", 200)).rejects.toThrow(/still updating this review/);
+    expect(await readFile(lockPath(store), "utf8")).toBe("third-owner");
+  });
+
+  it("removes a takeover guard that outlived the stale age, so the lock can be taken over", async () => {
+    const store = new CheckStore(repo, join(home, "check.json"));
+    await mkdir(store.worktreeDir, { recursive: true });
+    await writeFile(lockPath(store), "dead-owner");
+    await writeFile(`${lockPath(store)}.takeover`, "dead-waiter");
+    await makeStale(lockPath(store));
+    await makeStale(`${lockPath(store)}.takeover`);
+    expect(await store.withLock(async () => "taken over", 2_000)).toBe("taken over");
+    expect(await readdir(store.worktreeDir)).toEqual([]);
+  });
+
+  it("retries a transient failure reading the lock before releasing it", async () => {
+    let failed = 0;
+    const store = new CheckStore(repo, join(home, "check.json"), {
+      readFile: (async (path: string, options?: never) => {
+        if (String(path).endsWith("pending.lock") && failed++ < 1) throw codeError("EBUSY");
+        return realReadFile(path, options);
+      }) as FsOps["readFile"],
+    });
+    await store.withLock(async () => undefined);
+    expect(failed).toBeGreaterThan(0);
+    expect(existsSync(lockPath(store))).toBe(false);
   });
 });

@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { appendFile, link, mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { appendFile, link, mkdir, open, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { FACTORY_HOME } from "../adapters/projectRegistry.ts";
@@ -38,19 +38,22 @@ const LOCK_FILE = "pending.lock";
 /** The file operations the lock and the atomic writes use; tests replace single ones to force an interleaving. */
 export interface FsOps {
   link: typeof link;
+  open: typeof open;
   readFile: typeof readFile;
   rename: typeof rename;
   rm: typeof rm;
   stat: typeof stat;
   writeFile: typeof writeFile;
 }
-const REAL_OPS: FsOps = { link, readFile, rename, rm, stat, writeFile };
+const REAL_OPS: FsOps = { link, open, readFile, rename, rm, stat, writeFile };
 
 /**
  * Codes that mean "not now" rather than "never". On Windows a file pending deletion, or one another process has open,
  * answers EPERM, EACCES or EBUSY instead of EEXIST.
  */
 const TRANSIENT = new Set(["EEXIST", "EPERM", "EACCES", "EBUSY"]);
+/** Codes of a failed hard link that mean links are not available here (or, on Windows, contention: the fallback tells). */
+const NO_LINKS = new Set(["EPERM", "EISDIR", "ENOTSUP", "ENOSYS"]);
 const codeOf = (error: unknown) => (error as NodeJS.ErrnoException).code;
 
 /**
@@ -159,24 +162,71 @@ export class CheckStore {
     }
   }
 
-  /** Creates `path` holding `token`, atomically and never over an existing file. Returns the transient error when it is held. */
+  /**
+   * Creates `path` holding `token`, atomically and never over an existing file. Returns the transient error when it is
+   * held. Where hard links are not available (the link fails with EPERM, EISDIR, ENOTSUP or ENOSYS) it falls back to an
+   * exclusive create, whose file is empty for a moment; that is as before and takeover and release both cope with it.
+   */
   private async create(path: string, token: string): Promise<Error | undefined> {
     const temp = `${path}.${token}.tmp`;
-    await this.fs.writeFile(temp, token);
     try {
-      await this.fs.link(temp, path);
-      return undefined;
+      await this.fs.writeFile(temp, token);
+      try {
+        await this.fs.link(temp, path);
+        return undefined;
+      } catch (error) {
+        const code = codeOf(error) ?? "";
+        if (NO_LINKS.has(code)) return await this.createExclusive(path, token);
+        if (!TRANSIENT.has(code)) throw error;
+        return error as Error;
+      }
+    } finally {
+      await this.discard(temp);
+    }
+  }
+
+  private async createExclusive(path: string, token: string): Promise<Error | undefined> {
+    let handle;
+    try {
+      handle = await this.fs.open(path, "wx");
     } catch (error) {
       if (!TRANSIENT.has(codeOf(error) ?? "")) throw error;
       return error as Error;
-    } finally {
-      await this.fs.rm(temp, { force: true });
+    }
+    try {
+      await handle.writeFile(token);
+    } catch (error) {
+      await handle.close().catch(() => undefined);
+      await this.discard(path);
+      throw error;
+    }
+    await handle.close();
+    return undefined;
+  }
+
+  /** Removes a file of ours, trying a few times and never failing: a leftover temporary file must not wedge the lock. */
+  private async discard(path: string): Promise<void> {
+    for (let attempt = 0; attempt < 5; attempt++) {
+      try {
+        return await this.fs.rm(path, { force: true });
+      } catch {
+        await sleep(20);
+      }
     }
   }
 
   /** Removes the lock only while it still holds this owner's token: a lock taken over meanwhile belongs to someone else. */
   private async release(path: string, token: string): Promise<void> {
-    const held = await this.fs.readFile(path, "utf8").catch(() => undefined);
+    let held: string | undefined;
+    for (let attempt = 0; attempt < 5; attempt++) {
+      try {
+        held = await this.fs.readFile(path, "utf8");
+        break;
+      } catch (error) {
+        if (codeOf(error) === "ENOENT") return;
+        await sleep(20); // a transient failure (a Windows sharing violation) must not leave the lock behind
+      }
+    }
     if (held === token) await this.fs.rm(path, { force: true, maxRetries: 10, retryDelay: 20 });
   }
 

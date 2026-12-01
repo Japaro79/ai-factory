@@ -208,8 +208,9 @@ const NO_CONFIRM = "No confirmer result is expected; run factory check confirm f
 const NO_CORRECTION = "There is no correction waiting; run factory check review first.";
 
 /** The error for "nothing is waiting", saying so when an older version left its review state where it is no longer read. */
-async function missing(store: CheckStore, message: string): Promise<Error> {
-  const old = await store.legacyState();
+async function missing(store: CheckStore, message: string, live = false): Promise<Error> {
+  // A record that is there but not ready for this step is not "nothing waiting": the older files are not the reason.
+  const old = live ? [] : await store.legacyState();
   if (!old.length) return new Error(message);
   return new Error(`${message} An older version left ${old.join(" and ")} in ${store.dir}; it is not read any more (each worktree now keeps its own review). Run factory check review again, then delete ${old.length > 1 ? "those files" : "that file"}.`);
 }
@@ -639,7 +640,7 @@ export async function confirm(cwd: string, store: CheckStore): Promise<ReviewOut
   if (correction.lines === 0) return { ...base, outcome: "needs_decision", blockers: open.blockers, message: "Nothing changed since the review; the blockers are still open. Fix them, then run factory check confirm again." };
   return store.withLock(async () => {
     const now = await store.openCorrection<OpenCorrection>();
-    if (now?.identity !== open.identity) throw await missing(store, NO_CORRECTION);
+    if (now?.identity !== open.identity) throw await missing(store, NO_CORRECTION, now !== undefined);
     if (correction.lines > now.budget) {
       await store.setOpenCorrection(undefined);
       await store.removeFiles(CONFIRM_CHANGE_FILE, CORRECTION_FILE);
@@ -668,7 +669,7 @@ export async function confirm(cwd: string, store: CheckStore): Promise<ReviewOut
 
 async function captureConfirm(cwd: string, text: string, store: CheckStore): Promise<ReviewOutcome> {
   const first = await store.openCorrection<OpenCorrection>();
-  if (!first?.confirming) throw await missing(store, NO_CONFIRM);
+  if (!first?.confirming) throw await missing(store, NO_CONFIRM, first !== undefined);
   const { nonce, ...verdict } = parseResult(confirmSchema, text, "confirmer");
   checkNonce(first.confirmNonce, nonce, "factory check confirm");
   const corrected = await freezeCandidate(cwd, first.options);
@@ -676,7 +677,7 @@ async function captureConfirm(cwd: string, text: string, store: CheckStore): Pro
   return store.withLock(async () => {
     // Read again under the lock: a second capture of the same result must not use the one correction twice.
     const open = await store.openCorrection<OpenCorrection>();
-    if (!open?.confirming) throw await missing(store, NO_CONFIRM);
+    if (!open?.confirming) throw await missing(store, NO_CONFIRM, open !== undefined);
     checkNonce(open.confirmNonce, nonce, "factory check confirm");
     if (corrected.identity !== open.confirming) throw new Error(MOVED_CONFIRM);
     const base = { identity: corrected.identity, lenses: open.lenses, corrects: open.identity, advisories: open.advisories };

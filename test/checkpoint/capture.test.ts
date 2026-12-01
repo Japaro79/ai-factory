@@ -583,6 +583,24 @@ describe("review state left by an older version", () => {
     expect(r.output).toMatch(/There is no correction waiting; run factory check review first\. An older version left open\.json in /);
   });
 
+  it("says so when capture --confirm finds no confirmation but the shared open.json is there", async () => {
+    await mkdir(store.dir, { recursive: true });
+    await writeFile(join(store.dir, "open.json"), "{}");
+    const r = await run({ action: "capture", confirm: true }, { results: [], onTopic: true, offTopicPaths: [] });
+    expect(r.code).toBe(1);
+    expect(r.output).toMatch(/No confirmer result is expected; run factory check confirm first\. An older version left open\.json in /);
+  });
+
+  it("does not blame the older files when a live correction is just not confirming yet", async () => {
+    await review("security");
+    await run({ action: "capture", lens: "security" }, lensResult([finding()]));
+    await mkdir(store.dir, { recursive: true });
+    await writeFile(join(store.dir, "open.json"), "{}");
+    await writeFile(join(store.dir, "pending.json"), "{}");
+    const r = await run({ action: "capture", confirm: true }, { results: [], onTopic: true, offTopicPaths: [] });
+    expect(r).toMatchObject({ code: 1, output: "No confirmer result is expected; run factory check confirm first." });
+  });
+
   it("keeps the plain message when there is no older state", async () => {
     const r = await run({ action: "confirm" });
     expect(r).toMatchObject({ code: 1, output: "There is no correction waiting; run factory check review first." });
