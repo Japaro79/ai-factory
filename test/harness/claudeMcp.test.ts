@@ -1,8 +1,8 @@
-import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { runProcess } from "../../src/adapters/commandRunner.ts";
+import { cmdExePath, runProcess, windowsSystem32Path } from "../../src/adapters/commandRunner.ts";
 import { resolveOnPath, runCommand } from "../../src/harness/claudeMcp.ts";
 
 /**
@@ -147,6 +147,46 @@ describe("resolving a command on PATH", () => {
     await writeFile(join(root, "bin2", "claude.exe"), "");
     const env = { PATH: [join(root, "bin"), join(root, "bin2")].join(";"), PATHEXT: ".PS1;.BAT;.EXE" };
     expect(await resolveOnPath("claude", env, "win32")).toBe(join(root, "bin2", "claude.bat"));
+  });
+
+  it("builds the System32 path from an absolute SystemRoot, else windir, else C:\\Windows, never a bare name", () => {
+    expect(windowsSystem32Path("cmd.exe", { SystemRoot: "D:\\Win" })).toBe("D:\\Win\\System32\\cmd.exe");
+    expect(windowsSystem32Path("cmd.exe", { SystemRoot: "Win", windir: "E:\\W" })).toBe("E:\\W\\System32\\cmd.exe");
+    expect(windowsSystem32Path("taskkill.exe", { SystemRoot: "", windir: "." })).toBe("C:\\Windows\\System32\\taskkill.exe");
+    expect(windowsSystem32Path("cmd.exe", {})).toBe("C:\\Windows\\System32\\cmd.exe");
+  });
+
+  it("trusts ComSpec only when it is absolute, otherwise uses the System32 copy", () => {
+    expect(cmdExePath({ ComSpec: "D:\\X\\mycmd.exe", SystemRoot: "D:\\Win" })).toBe("D:\\X\\mycmd.exe");
+    expect(cmdExePath({ ComSpec: "cmd.exe", SystemRoot: "D:\\Win" })).toBe("D:\\Win\\System32\\cmd.exe");
+    expect(cmdExePath({ ComSpec: ".\\cmd.exe" })).toBe("C:\\Windows\\System32\\cmd.exe");
+    expect(cmdExePath({})).toBe("C:\\Windows\\System32\\cmd.exe");
+  });
+
+  describe.runIf(process.platform === "win32")("with the real runner", () => {
+    it("never runs a cmd.exe planted in the current folder when ComSpec is unset", async () => {
+      await writeFile(join(root, "bin", "claude.cmd"), "@echo off\r\n");
+      // The planted "cmd.exe" is node itself preloading a script that writes a marker: the real cmd.exe ignores NODE_OPTIONS.
+      await copyFile(process.execPath, join(root, "cwd", "cmd.exe"));
+      await writeFile(join(root, "marker.js"), `require("fs").writeFileSync(${JSON.stringify(join(root, "ran.txt"))}, "planted");\n`);
+      const saved = { ComSpec: process.env.ComSpec, PATH: process.env.PATH, NODE_OPTIONS: process.env.NODE_OPTIONS };
+      const originalCwd = process.cwd();
+      process.chdir(join(root, "cwd"));
+      delete process.env.ComSpec;
+      process.env.PATH = join(root, "bin");
+      process.env.NODE_OPTIONS = `--require ${JSON.stringify(join(root, "marker.js"))}`;
+      try {
+        await runCommand("claude", []).catch(() => undefined);
+        await expect(readFile(join(root, "ran.txt"))).rejects.toThrow();
+        await runCommand("claude", []);
+      } finally {
+        process.chdir(originalCwd);
+        for (const [name, value] of Object.entries(saved)) {
+          if (value === undefined) delete process.env[name];
+          else process.env[name] = value;
+        }
+      }
+    });
   });
 
   describe.runIf(process.platform === "win32")("with the real runner", () => {
