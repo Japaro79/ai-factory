@@ -65,8 +65,8 @@ export async function resolveOnPath(command: string, env: NodeJS.ProcessEnv, pla
   return undefined;
 }
 
-/** A Windows path that names one place whatever the current drive: `X:\` or `X:/`, or a UNC or `\\?\` path. */
-export const isFullyQualifiedWindowsPath = (path: string): boolean => /^(?:[a-zA-Z]:[\\/]|[\\/]{2})/.test(path);
+/** A Windows path that names one place whatever the current drive: `X:\` or `X:/`, or a UNC or `\\?\` path (exactly two slashes, then a non-slash: three or more collapse to a drive-rooted path). */
+export const isFullyQualifiedWindowsPath = (path: string): boolean => /^(?:[a-zA-Z]:[\\/]|[\\/]{2}[^\\/])/.test(path);
 
 /**
  * The folders of a PATH value that a lookup may search, in order; empty and relative entries are skipped. Quotes are

@@ -133,6 +133,11 @@ describe("resolving a command on PATH", () => {
     expect(await resolveOnPath("claude", { PATH: `"${unc}"` }, "win32")).toBe(await resolveOnPath("claude", { PATH: unc }, "win32"));
   });
 
+  it("never trusts a PATH entry with three or more leading slashes, which collapse to a drive-rooted path", () => {
+    expect(pathEntryFolders('"///x/bin";"\\\\\\x\\bin";"\\//x";"////x";"//\\\\x"', "win32")).toEqual([]);
+    expect(pathEntryFolders('"//host/share";"\\\\host\\share"', "win32")).toEqual(["//host/share", "\\\\host\\share"]);
+  });
+
   it("never trusts a quoted drive-rooted PATH entry, which follows the current drive", async () => {
     expect(pathEntryFolders('"\\x\\bin";"/x/bin";"\\"', "win32")).toEqual([]);
     expect(pathEntryFolders('"C:\\x\\bin";"d:/x";"\\\\host\\share\\bin";"\\\\?\\C:\\bin"', "win32")).toEqual([
