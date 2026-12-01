@@ -64,15 +64,26 @@ factory setup sync                       # refresh only the agents already insta
 factory setup uninstall [--dry-run]      # remove the harness from the agents that have it; or --agent codex
 factory setup doctor                     # read-only health check; --json for a machine-readable report
 factory setup restore <backup id>        # undo, with the id printed by install, sync or uninstall
-factory config                           # the same install, sync, uninstall and doctor in a terminal UI
+factory config                           # the same install, sync, uninstall, subagent models and doctor in a terminal UI
 ```
 
 `factory config` (a terminal only) lists the agents with their state and the stored preset and style. Enter on an agent
 shows its actions; Enter on an action shows the `--dry-run` output, and only `y` runs it for real, printing the same
 backup id and `factory setup restore <id>` line. Tab or `1`-`5` switch screens (Health shows the `setup doctor` lines,
-`r` refreshes; Models, Checkpoint and Projects are coming soon), arrows or `j`/`k` move, `q` or Esc go back or quit.
-Long output is cut to the terminal height with a `… N more lines` line, so the prompt stays visible. Without a terminal
-it prints `factory config needs an interactive terminal; use the factory commands instead.` and exits 1.
+`r` refreshes; Checkpoint and Projects are coming soon), arrows or `j`/`k` move, `q` or Esc go back or quit. Long
+output is cut to the terminal height with a `… N more lines` line, so the prompt stays visible. Without a terminal it
+prints `factory config needs an interactive terminal; use the factory commands instead.` and exits 1.
+
+The Models screen shows the `agents` map of `~/.ai-factory/harness.json` (see below): every subagent, with its model for
+Claude Code, OpenCode and Antigravity, or `default` (Codex has no subagent files, so it takes no model). Left/Right or
+`h`/`l` pick the agent; Enter opens an inline editor with the current value selected, so the first key replaces it and
+Backspace clears it (Enter previews, Esc cancels, an empty value clears the entry). The
+preview shows the old and new value and the file; only `y` saves it, through the same harness.json writer as `--style`
+and `--preset`, with a backup and the `factory setup restore <id>` line, and the file ends up as if edited by hand.
+`factory setup sync` applies a saved model to the installed agents; `s` after a save opens its dry run on the Agents
+screen. `p` shows the provider and model of each factory role (spec writer, builder, reviewers, lesson writer) of every
+registered project, Claude when none is named. That view is read-only: there is no project-config writer yet, so edit
+`<role>.provider` and `<role>.model` in the project config file it shows.
 
 `sync` finds the agents that already have the harness by our own markers (an `ai-factory` block in the instruction
 file, or our Antigravity rule files) and never installs into a new one.

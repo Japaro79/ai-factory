@@ -151,22 +151,45 @@ export const styleOnlyOnInstall = (action: string) => `setup ${action} does not 
 
 const settingsFileOf = (run: SetupRun) => run.planOptions?.settingsFile ?? DEFAULT_SETTINGS_FILE;
 
-/**
- * Stores one setting (the style or the preset) in harness.json, keeping every other key; backed up like any setup write.
- * A dry run only says what it would store.
- */
+/** Stores one setting (the style or the preset) in harness.json, keeping every other key. */
 async function storeSetting(run: SetupRun, key: "style" | "preset", value: string): Promise<void> {
-  const file = settingsFileOf(run);
-  const writes = await jsonWrite(file, (settings) => ({ ...settings, [key]: value }));
-  if (!writes.length) return;
-  if (run.dryRun) {
-    run.out(`${key}: would store ${value} in ${file}`);
-    return;
+  await storeHarnessSetting({ file: settingsFileOf(run), backups: run.backups, dryRun: run.dryRun, out: run.out }, key, value, (settings) => ({
+    ...settings,
+    [key]: value,
+  }));
+}
+
+/** Where a harness.json change goes and how it reports: setup's --style and --preset, and the config UI's model editor. */
+export interface HarnessSettingTarget {
+  file: string;
+  backups: Backups;
+  dryRun: boolean;
+  out: (line: string) => void;
+}
+
+/**
+ * The one writer of harness.json: merges a change into it, keeping every other key, backed up like any setup write, and
+ * prints the restore line. A dry run only says what it would store. Returns whether the file changes (or would change);
+ * a file that is not plain JSON is refused before anything is written.
+ */
+export async function storeHarnessSetting(
+  target: HarnessSettingTarget,
+  key: string,
+  value: string,
+  merge: (settings: Record<string, any>) => Record<string, any>,
+): Promise<boolean> {
+  const { file } = target;
+  const writes = await jsonWrite(file, merge);
+  if (!writes.length) return false;
+  if (target.dryRun) {
+    target.out(`${key}: would store ${value} in ${file}`);
+    return true;
   }
-  const backupId = await run.backups.snapshot([file], `harness ${key}`);
+  const backupId = await target.backups.snapshot([file], `harness ${key}`);
   await mkdir(dirname(file), { recursive: true });
   await writeFile(file, writes[0]!.content!);
-  run.out(`${key}: ${value} stored in ${file}, backup ${backupId} (undo: factory setup restore ${backupId})`);
+  target.out(`${key}: ${value} stored in ${file}, backup ${backupId} (undo: factory setup restore ${backupId})`);
+  return true;
 }
 
 /**

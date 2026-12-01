@@ -158,7 +158,7 @@ describe("factory config screens", () => {
     await app.frame(has("[1 Agents]"));
     app.stdin.write(TAB);
     frame = await app.frame(has("[2 Models]"));
-    expect(frame).toContain("Models: coming soon.");
+    await app.frame(has("Subagent models"));
     app.stdin.write(TAB);
     await app.frame(has("[3 Checkpoint]"));
     app.stdin.write(TAB);

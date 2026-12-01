@@ -23,10 +23,34 @@ export interface InstallOptions {
   preset?: Preset;
 }
 
-type AgentModels = Record<string, Partial<Record<AgentId, string>>>;
+export type AgentModels = Record<string, Partial<Record<AgentId, string>>>;
 
-async function agentModels(file: string): Promise<AgentModels> {
+/** The agents whose subagent files carry a model; Codex has no subagent files, so it takes none. */
+export const MODEL_AGENTS = ["claude-code", "opencode", "antigravity"] as const satisfies readonly AgentId[];
+
+/** The `agents` map of harness.json: the model per subagent and agent; {} when none is set. */
+export async function agentModels(file: string): Promise<AgentModels> {
   return ((await readHarnessSettings(file)) as { agents?: AgentModels }).agents ?? {};
+}
+
+/**
+ * harness.json with one subagent model set, or cleared when the model is undefined: the same result as editing the file
+ * by hand. Clearing drops the subagent's entry once it is empty, and `agents` once that is empty, so setting then
+ * clearing gives the file back. A non-object `agents` or subagent entry is refused, never overwritten.
+ */
+export function withAgentModel(settings: Record<string, any>, subagent: string, agent: AgentId, model: string | undefined): Record<string, any> {
+  const isObject = (value: unknown) => typeof value === "object" && value !== null && !Array.isArray(value);
+  if (settings.agents !== undefined && !isObject(settings.agents)) throw new Error('harness.json: "agents" is not an object; fix it by hand first.');
+  const agents: AgentModels = { ...(settings.agents ?? {}) };
+  if (agents[subagent] !== undefined && !isObject(agents[subagent])) throw new Error(`harness.json: "agents.${subagent}" is not an object; fix it by hand first.`);
+  const models = { ...(agents[subagent] ?? {}) };
+  if (model === undefined) delete models[agent];
+  else models[agent] = model;
+  if (Object.keys(models).length) agents[subagent] = models;
+  else delete agents[subagent];
+  const next: Record<string, any> = { ...settings, agents };
+  if (!Object.keys(agents).length) delete next.agents;
+  return next;
 }
 
 type Access = "read" | "run" | "write";

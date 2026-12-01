@@ -1,11 +1,11 @@
 /**
- * The screens of `factory config` and the pure navigation over them, with no Ink import. Models, Checkpoint and Projects
- * are listed already so the keys 1-5 stay stable; they show "coming soon" until their screens land.
+ * The screens of `factory config` and the pure navigation over them, with no Ink import. Checkpoint and Projects are
+ * listed already so the keys 1-5 stay stable; they show "coming soon" until their screens land.
  */
 
 export const SCREENS = [
   { id: "agents", label: "Agents", ready: true },
-  { id: "models", label: "Models", ready: false },
+  { id: "models", label: "Models", ready: true },
   { id: "checkpoint", label: "Checkpoint", ready: false },
   { id: "projects", label: "Projects", ready: false },
   { id: "health", label: "Health", ready: true },
@@ -36,6 +36,25 @@ export function stepForKey(input: string, key: { upArrow: boolean; downArrow: bo
   return 0;
 }
 
+/** The column step a key asks for: left and right arrows and h/l move by one, anything else does not move. */
+export function columnStepForKey(input: string, key: { leftArrow: boolean; rightArrow: boolean }): number {
+  if (key.leftArrow || input === "h") return -1;
+  if (key.rightArrow || input === "l") return 1;
+  return 0;
+}
+
+/** What typed text adds to an inline editor: the printable characters only, never control or escape characters. */
+export const printable = (input: string): string => input.replace(/[\u0000-\u001F\u007F]/g, "");
+
+/**
+ * One key in an inline editor that opens with its value selected: while selected, typing replaces the whole value and
+ * Backspace clears it; afterwards typing appends and Backspace deletes the last character.
+ */
+export function editValue(text: string, selected: boolean, key: { erase: true } | { typed: string }): { text: string; selected: false } {
+  if ("erase" in key) return { text: selected ? "" : text.slice(0, -1), selected: false };
+  return { text: (selected ? "" : text) + key.typed, selected: false };
+}
+
 /** The terminal height, with 24 rows when the terminal reports none (a pipe, a test). */
 export const terminalRows = (rows: number | undefined): number => (rows && rows > 0 ? rows : 24);
 
@@ -47,4 +66,11 @@ export function capLines<T>(lines: T[], max: number): { shown: T[]; hidden: numb
   if (lines.length <= max) return { shown: lines, hidden: 0 };
   const shown = lines.slice(0, Math.max(1, max - 1));
   return { shown, hidden: lines.length - shown.length };
+}
+
+/** The slice of a list that fits in `size` rows while keeping the selected row visible. */
+export function windowAround(length: number, selected: number, size: number): { start: number; end: number } {
+  if (length <= size) return { start: 0, end: length };
+  const start = Math.max(0, Math.min(length - size, selected - Math.floor(size / 2)));
+  return { start, end: start + size };
 }
