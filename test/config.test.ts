@@ -2,7 +2,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { loadConfig, providerOf } from "../src/config.ts";
+import { loadConfig, providerOf, resolveDelivery } from "../src/config.ts";
 
 let dir: string;
 let example: Record<string, any>;
@@ -108,5 +108,39 @@ describe("the AI provider per role", () => {
       const error = await load(set).catch((e: unknown) => e);
       expect((error as Error).message).toBe(`allowUnconfinedReads is supported on codex roles only; remove it from ${role}`);
     }
+  });
+});
+
+describe("delivery config", () => {
+  it("loads a config without delivery exactly as before", async () => {
+    const config = await load(() => {});
+    expect("delivery" in config).toBe(false);
+    expect(resolveDelivery(config)).toEqual({ platforms: [], readme: { path: "README.md" }, builds: {} });
+  });
+
+  it("fills the defaults of a delivery section", async () => {
+    const config = await load((raw) => {
+      raw.delivery = { smoke: { command: "node app.js" } };
+    });
+    expect(resolveDelivery(config)).toMatchObject({ platforms: [], smoke: { command: "node app.js", timeoutSeconds: 60 }, readme: { path: "README.md" } });
+  });
+
+  it("defaults flutter builds and lets an explicit build win", async () => {
+    const config = await load((raw) => {
+      raw.target.stack = "flutter";
+      raw.delivery = { platforms: ["android", "windows"], builds: { android: { command: "custom", artifacts: ["a.apk"] } } };
+    });
+    const d = resolveDelivery(config);
+    expect(d.builds.android).toEqual({ command: "custom", artifacts: ["a.apk"] });
+    expect(d.builds.windows?.command).toBe("flutter build windows --release");
+  });
+
+  it("gives node projects no default builds and rejects an unknown platform", async () => {
+    const config = await load((raw) => {
+      raw.target.stack = "node";
+      raw.delivery = { platforms: ["web"] };
+    });
+    expect(resolveDelivery(config).builds).toEqual({});
+    await expect(load((raw) => (raw.delivery = { platforms: ["amiga"] }))).rejects.toThrow();
   });
 });

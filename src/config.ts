@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { isAbsolute, resolve } from "node:path";
 import { z } from "zod";
+import { mergeBuilds, PLATFORMS, type DeliveryConfig } from "./domain/delivery.ts";
 
 const effort = z.enum(["low", "medium", "high", "xhigh", "max"]);
 
@@ -39,6 +40,23 @@ const codexSettings = z.object({
 const readOnlyRoleSettings = z.union([claudeSettings, codexSettings]);
 
 const DEFAULT_LESSON_WRITER = { model: "claude-sonnet-5-5", effort: "medium", maxTurns: 4 } as const;
+
+const buildSpec = z.object({ command: z.string().min(1), artifacts: z.array(z.string().min(1)) });
+
+/** Optional: a project without `delivery` behaves exactly as before. */
+const deliverySchema = z.object({
+  platforms: z.array(z.enum(PLATFORMS)).default([]),
+  smoke: z
+    .object({
+      command: z.string().min(1),
+      timeoutSeconds: z.number().positive().default(60),
+      /** Regex; when set the command may keep running: success once its output matches, then it is stopped. */
+      expectOutput: z.string().optional(),
+    })
+    .optional(),
+  readme: z.object({ path: z.string().default("README.md") }).default({ path: "README.md" }),
+  builds: z.partialRecord(z.enum(PLATFORMS), buildSpec).default({}),
+});
 
 export const configSchema = z.object({
   target: z.object({
@@ -84,6 +102,7 @@ export const configSchema = z.object({
     maxRounds: z.number().int().min(1).max(5).default(3),
     maxCostUsd: z.number().positive().default(15),
   }),
+  delivery: deliverySchema.optional(),
   risk: z.object({
     highRiskPaths: z.array(z.object({ pattern: z.string(), reason: z.string() })),
     maxLowRiskChangedLines: z.number().int().positive(),
@@ -92,6 +111,12 @@ export const configSchema = z.object({
 });
 
 export type FactoryConfig = z.infer<typeof configSchema>;
+
+/** The delivery settings with the stack's default builds filled in; an explicit build for a platform wins. */
+export function resolveDelivery(config: FactoryConfig): DeliveryConfig {
+  const delivery = deliverySchema.parse(config.delivery ?? {});
+  return { ...delivery, builds: mergeBuilds(config.target.stack, delivery.builds) };
+}
 
 export async function loadConfig(path: string): Promise<FactoryConfig> {
   const absolute = resolve(path);

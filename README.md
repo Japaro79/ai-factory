@@ -87,6 +87,7 @@ factory run --project <name> --text "<request>" [--dry-run]   one plain-text req
 factory run --config <file> --task-file <task.md>             a local markdown task (always a dry run)
 factory poll [--project <name>] [--dry-run]                   open issues labeled "factory"; all projects when none is given
 factory check-config --project <name>                         print the resolved target, checks and limits
+factory deliver --project <name> [--json]                     tests, smoke, README, then (only when green) the installable builds
 factory dashboard [--port 4747]                               live dashboard over every registered project
 factory mcp                                                   serve the lessons and the session memory over MCP (stdio)
 factory memory export [--project <p>] [--file <f>]            notes and lessons as JSON lines, to stdout or a new file
@@ -244,6 +245,28 @@ The repository holds only the factory. Everything about *your* projects stays on
 | Checkpoint switch (global) | `~/.ai-factory/check.json`; per repository and seals in `<repo>/.git/factory-check/` |
 | Skill index of a project | `<repo>/.factory/skills.md` |
 | Local usage log | `~/.ai-factory/usage.jsonl` |
+
+## Deliver an app
+
+`factory deliver --project <name> [--json]` is a deterministic delivery step (no AI, no new agent tools). It runs, in order:
+
+1. the project's `checks.commands` (the tests);
+2. the smoke check, `delivery.smoke` (never guessed: with none configured this step fails with `no smoke command configured in delivery.smoke`);
+3. a runnable README: a heading about running, starting, getting started, usage or installing that holds a fenced code block;
+4. only when all three are green, the build of each platform in `delivery.platforms`, checking that every listed artifact exists afterwards.
+
+A platform without a build command is recorded as `skipped: no build command for <platform>`. Every step, its result and the absolute artifact paths go to the project's runs folder as `delivery-<timestamp>.jsonl`, so the dashboard shows it. Exit code 0 only when delivered.
+
+```json
+"delivery": {
+  "platforms": ["android", "windows"],
+  "smoke": { "command": "node app.js", "timeoutSeconds": 60, "expectOutput": "listening on \d+" },
+  "readme": { "path": "README.md" },
+  "builds": { "web": { "command": "npm run build", "artifacts": ["dist/index.html"] } }
+}
+```
+
+`expectOutput` is a regex: the smoke command may keep running, and succeeds once its output matches (then it is stopped). `platforms` accepts `windows`, `android`, `ios`, `linux`, `macos`, `web`. Stack defaults apply when `target.stack` is `flutter` (android: `flutter build apk --release`, windows: `flutter build windows --release`); an explicit build for a platform wins. A project without `delivery` behaves as before.
 
 ## Project config
 
