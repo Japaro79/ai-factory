@@ -44,9 +44,9 @@ Usage:
   factory setup uninstall [--agent a,b] [--dry-run]  Remove only our content from the agents that have the harness;
                                               keeps permission rules and lists the files you modified.
                                               Removes the launcher when no agent keeps the harness.
-  factory setup doctor [--agent a,b] [--json]  Read-only health check: factory version, Node, dependencies, each agent up to date,
-                                              memory store, memory MCP in Claude Code, the factory launcher on PATH,
-                                              git/gh/codegraph. Exit 1 on fail.
+  factory setup doctor [--agent a,b] [--json]  Read-only health check: factory version, Node, dependencies,
+                                              each agent up to date, memory store, memory MCP in Claude Code, the
+                                              factory launcher on PATH, git/gh/codegraph. Exit 1 on fail.
   factory setup restore <backup id>           Undo a setup install, sync or uninstall from its backup (one id per run).
   factory update [--check]                    Update this factory checkout: on a clean main, git pull --ff-only, npm ci
                                               (only when package.json or the lockfile changed), then setup sync.

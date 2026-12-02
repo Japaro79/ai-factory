@@ -233,6 +233,21 @@ describe("prepareRelease in a temporary git repository", () => {
     expect(prepareRelease({ cwd: dir, dryRun: true, now })).toMatchObject({ version: "1.0.0", level: "major" });
   });
 
+  it("a real git revert chain: revert, revert of the revert, and a third revert", () => {
+    commitFile("feat: add x");
+    const revert = () => execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", "revert", "--no-edit", "HEAD"], { cwd: dir });
+    revert();
+    revert();
+    expect(prepareRelease({ cwd: dir, dryRun: true, now })).toMatchObject({ version: "0.2.0", level: "minor" });
+    revert();
+    expect(() => prepareRelease({ cwd: dir, dryRun: true, now })).toThrow("Nothing to release");
+  });
+
+  it("a breaking footer in a non-final trailer paragraph is a major bump", () => {
+    commitFile("fix: y", "Why.\n\nRefs #4\nBREAKING CHANGE: x is gone\n\nSigned-off-by: A <a@example.com>");
+    expect(prepareRelease({ cwd: dir, dryRun: true, now })).toMatchObject({ version: "1.0.0", level: "major" });
+  });
+
   it("a plain fix without a breaking footer stays a patch", () => {
     commitFile("fix: y", "Explains.\n\nSigned-off-by: A <a@example.com>");
     expect(prepareRelease({ cwd: dir, dryRun: true, now })).toMatchObject({ version: "0.1.1", level: "patch" });
