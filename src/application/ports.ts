@@ -137,6 +137,7 @@ export interface PhaseStateStore {
 /** Runs one phase through the factory pipeline (spec, build, checks, reviews, approval, risk gate, PR). */
 export interface PhaseTaskRunner {
   run(phase: { id: string; title: string; goal: string; tasks: string[] }): Promise<TaskOutcome>;
+}
 
 /** The new project's folder on disk. Paths given to `write` are relative to `dir` and never leave it. */
 export interface ProjectFiles {
