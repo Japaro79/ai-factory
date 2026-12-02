@@ -58,7 +58,8 @@ export function localActions(deps: LocalActionsDeps): PanelActions {
     listProjects: async () => (await deps.registry.list()).map((p) => ({ name: p.name, repoPath: p.repoPath })),
     requestChange: async ({ project: name, text }) => {
       await project(name); // only registered projects
-      deps.spawnFactory(["run", "--project", name, "--text", text, "--no-dashboard"]);
+      // One argument: a text that starts with a dash must stay the value of --text, not look like an option.
+      deps.spawnFactory(["run", "--project", name, `--text=${text}`, "--no-dashboard"]);
       return { started: true };
     },
     phaseStatus: async (name) => (await deps.phaseStore.load((await project(name)).repoPath)) ?? null,

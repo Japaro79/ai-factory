@@ -1,3 +1,4 @@
+import { parseArgs } from "node:util";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -60,9 +61,18 @@ describe("localActions", () => {
   it("starts the pipeline for a registered project with fixed args, and refuses an unknown one", async () => {
     const a = actions();
     expect(await a.requestChange({ project: "acme", text: 'fix "the" footer; rm -rf /' })).toEqual({ started: true });
-    expect(spawned).toEqual([["run", "--project", "acme", "--text", 'fix "the" footer; rm -rf /', "--no-dashboard"]]);
+    expect(spawned).toEqual([["run", "--project", "acme", '--text=fix "the" footer; rm -rf /', "--no-dashboard"]]);
     await expect(a.requestChange({ project: "ghost", text: "x" })).rejects.toThrow(/Unknown project "ghost"/);
     expect(spawned).toHaveLength(1);
+  });
+
+  it("keeps request text that starts with a dash as the --text value for the CLI parser", async () => {
+    await actions().requestChange({ project: "acme", text: "- add a login button" });
+    const { values } = parseArgs({
+      args: spawned[0]!.slice(1),
+      options: { project: { type: "string" }, text: { type: "string" }, "no-dashboard": { type: "boolean" } },
+    });
+    expect(values).toEqual({ project: "acme", text: "- add a login button", "no-dashboard": true });
   });
 
   it("reads the phase state and resolves a waiting phase through resolvePhase", async () => {
