@@ -337,6 +337,22 @@ describe("ai-factory-memory project id", () => {
     expect(notes.list("shop")).toEqual([]);
   });
 
+  it("keeps no-argument and unrelated explicit reads on their own scope after the fix", async () => {
+    notes.save({ project: "shop", type: "decision", title: "Old clone decision", content: "first" });
+    notes.save({ project: "other", type: "decision", title: "Other note", content: "first other" });
+    await connect({ cwd: await repo("x/shop", "git@github.com:acme/shop.git") });
+    const y = await connect({ cwd: await repo("y/shop") });
+    await y.callTool({ name: "memory_save", arguments: { title: "Y own note", content: "first y", type: "other" } });
+    const own = text(await y.callTool({ name: "memory_search", arguments: { query: "first" } }));
+    expect(own).toContain('Project "shop".');
+    expect(own).not.toContain("Old clone decision");
+    const other = text(await y.callTool({ name: "memory_search", arguments: { query: "first", project: "other" } }));
+    expect(other).toContain('Project "other".');
+    expect(other).toContain("Other note");
+    expect(other).not.toContain("Y own note");
+    expect(notes.list("shop").map((n) => n.title)).toEqual(["Y own note"]);
+  });
+
   it("reports topic conflicts in the migration line", async () => {
     notes.save({ project: "my-shop", type: "config", title: "Old CI", content: "node 20", topic: "ci/node" });
     await new Promise((r) => setTimeout(r, 5));
