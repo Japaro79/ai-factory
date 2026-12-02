@@ -67,15 +67,25 @@ export function editValue(text: string, selected: boolean, key: { erase: true } 
 export const escapeControl = (text: string): string =>
   text.replace(/[\u0000-\u001F\u007F-\u009F]/g, (c) => ({ "\n": "\\n", "\r": "\\r", "\t": "\\t" })[c] ?? `\\x${c.charCodeAt(0).toString(16).padStart(2, "0")}`);
 
-/** The terminal columns a character takes: 2 for East Asian wide characters and emoji, 0 for combining marks. */
-function columnsOf(code: number): number {
-  if ((code >= 0x300 && code <= 0x36f) || code === 0x200d || (code >= 0xfe00 && code <= 0xfe0f)) return 0;
+const ZERO_WIDTH = /^[\p{Cc}\p{Cf}\p{Mn}\p{Me}]+$/u;
+// A whole emoji (flags, ZWJ families, skin tones, keycaps): one grapheme that takes two columns.
+const EMOJI = new RegExp("^\\p{RGI_Emoji}$", "v");
+const EMOJI_PRESENTATION = /^\p{Emoji_Presentation}/u;
+
+/** The terminal columns one grapheme takes, as Ink counts them (string-width): 2 for East Asian wide characters and emoji. */
+function graphemeWidth(grapheme: string): number {
+  if (ZERO_WIDTH.test(grapheme)) return 0;
+  if (EMOJI.test(grapheme)) return 2;
+  if (EMOJI_PRESENTATION.test(grapheme)) return 2;
+  const code = grapheme.codePointAt(0)!;
   const wide =
-    (code >= 0x1100 && code <= 0x115f) || (code >= 0x2e80 && code <= 0xa4cf) || (code >= 0xac00 && code <= 0xd7a3) || (code >= 0xf900 && code <= 0xfaff) ||
-    (code >= 0xfe30 && code <= 0xfe6f) || (code >= 0xff00 && code <= 0xff60) || (code >= 0xffe0 && code <= 0xffe6) || (code >= 0x1f300 && code <= 0x1f64f) ||
-    (code >= 0x1f900 && code <= 0x1f9ff) || (code >= 0x20000 && code <= 0x3fffd);
+    (code >= 0x1100 && code <= 0x115f) || (code >= 0x2e80 && code <= 0xa4cf && code !== 0x303f) || (code >= 0xac00 && code <= 0xd7a3) || (code >= 0xf900 && code <= 0xfaff) ||
+    (code >= 0xfe30 && code <= 0xfe6f) || (code >= 0xff01 && code <= 0xff60) || (code >= 0xffe0 && code <= 0xffe6) || (code >= 0x20000 && code <= 0x3fffd);
   return wide ? 2 : 1;
 }
+
+/** The terminal columns a text takes, counted per grapheme the way Ink measures it. */
+export const textWidth = (text: string): number => [...graphemes.segment(text)].reduce((sum, g) => sum + graphemeWidth(g.segment), 0);
 
 /** The text cut into pieces of at most `columns` terminal columns, so the screen, not the terminal, decides every row. */
 export function wrapToWidth(text: string, columns: number): string[] {
@@ -83,17 +93,51 @@ export function wrapToWidth(text: string, columns: number): string[] {
   const pieces: string[] = [];
   let piece = "";
   let used = 0;
-  for (const char of text) {
-    const width = columnsOf(char.codePointAt(0)!);
+  for (const { segment } of graphemes.segment(text)) {
+    const width = graphemeWidth(segment);
     if (used + width > limit) {
       pieces.push(piece);
       piece = "";
       used = 0;
     }
-    piece += char;
+    piece += segment;
     used += width;
   }
   return [...pieces, piece];
+}
+
+/** One piece of the header: its text and whether it is the open screen or the title. */
+export interface TabPiece {
+  text: string;
+  title?: boolean;
+  current?: boolean;
+  ready?: boolean;
+}
+
+/** The header laid out in rows of at most `columns` columns, a piece never split, so its height is known before it renders. */
+export function tabLines(current: ScreenId, columns: number): TabPiece[][] {
+  const pieces: TabPiece[] = [
+    { text: "AI Factory config ", title: true },
+    ...SCREENS.map((screen, index): TabPiece => {
+      const label = `${index + 1} ${screen.label}`;
+      return screen.id === current ? { text: ` [${label}]`, current: true } : { text: `  ${label} `, ready: screen.ready };
+    }),
+  ];
+  const lines: TabPiece[][] = [[]];
+  let used = 0;
+  for (const piece of pieces) {
+    const width = textWidth(piece.text);
+    if (used + width > columns && lines.at(-1)!.length) {
+      lines.push([]);
+      used = 0;
+      lines.at(-1)!.push({ ...piece, text: piece.text.trimStart() });
+      used = textWidth(piece.text.trimStart());
+      continue;
+    }
+    lines.at(-1)!.push(piece);
+    used += width;
+  }
+  return lines;
 }
 
 /** The rows of Projects details a project shows: its repository, config, config problem, summary and roles. */

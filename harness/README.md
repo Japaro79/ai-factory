@@ -108,7 +108,9 @@ its config file, repository, target, checks, limits and the AI per role, read th
 read-only: edit the config file by hand; `factory init --repo <repo> --force` is offered only when the registry
 points at the file init writes for that repository (`.factory/project.json`), not for one added with `--config`. Names
 and paths with control characters are shown escaped on one line (the roles view of Models too), and the screen cuts its own rows to the terminal (wide
-characters count double, long paths wrap), so it keeps its height; `d` and `u` scroll the details when they are cut. A registry or a config
+characters count double, long paths wrap), so it keeps its height; `d` and `u` scroll the details when they are cut. Widths are counted per character as Ink does (emoji and
+East Asian wide characters take two columns) and the header wraps by whole tabs; the Projects screen is laid out for
+terminals of 40 columns or more. A registry or a config
 that cannot be read is reported by kind of problem only, never with text from the file, and one broken project does not
 hide the others.
 

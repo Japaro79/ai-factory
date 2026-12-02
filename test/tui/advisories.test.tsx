@@ -9,7 +9,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ProjectRegistry } from "../../src/adapters/projectRegistry.ts";
 import { Backups } from "../../src/harness/backups.ts";
 import { ConfigApp } from "../../src/tui/ConfigApp.tsx";
-import { editValue, initialModel, isPaintedWrite, printable, reduce, type KeyInfo, type Model } from "../../src/tui/navigation.ts";
+import stringWidth from "string-width";
+import { editValue, initialModel, isPaintedWrite, printable, reduce, textWidth, type KeyInfo, type Model } from "../../src/tui/navigation.ts";
 import { bindActions, type TuiActions, type TuiEnv } from "../../src/tui/state.ts";
 
 /** The advisories of issue #60 and the follow-ups of later reviews of the factory config screens. */
@@ -398,6 +399,55 @@ describe("verifier corrections", () => {
       }
     }
   });
+
+  it("B2: the width of a text is what Ink and string-width count, for emoji, wide, combining and plain characters", () => {
+    const corpus = ["abc", "漢字", "✅", "⚡", "é", "ä́b", "👨‍👩‍👧", "🇪🇸", "❤️", "ａｂ", "한글", "ｱｲ", "dir 0/dir 1", "x✅y⚡z", "​", "🧑🏽‍💻", "I❤️"];
+    for (const text of corpus) expect(textWidth(text), JSON.stringify(text)).toBe(stringWidth(text));
+  });
+
+  it("B2: the Projects screen fits 24 rows from 40 to 200 columns with emoji, CJK, combining marks and spaces, before and after scrolling", async () => {
+    const example = await readFile("examples/project.json", "utf8");
+    const configPath = join(root, "project.json");
+    await writeFile(configPath, example);
+    const odd = `${root}/${"✅⚡ 漢字 é dir ".repeat(40)}`;
+    await writeFile(join(root, "projects.json"), JSON.stringify({ projects: [{ name: "✅ spaces ⚡", repoPath: odd, configPath }, { name: "漢字é", repoPath: `${root}/${"漢字✅".repeat(150)}`, configPath }, { name: "plain", repoPath: `${root}/${"x".repeat(900)}`, configPath }] }));
+    for (const columns of [40, 45, 50, 60, 80, 120, 200]) {
+      for (const pick of [0, 1, 2]) {
+        const stdout = new Tty(columns, 24);
+        const stdin = new In();
+        const instance = inkRender(<ConfigApp actions={bindActions(env)} />, { stdout: stdout as never, stdin: stdin as never, stderr: new Tty(columns, 24) as never, debug: true, interactive: true, exitOnCtrlC: false, patchConsole: false });
+        const last = () => (stdout.frames.at(-1) ?? "").replace(/\[[0-9;?]*[A-Za-z]/g, "");
+        const until = async (check: () => boolean) => {
+          for (const deadline = Date.now() + 8000; !check(); await new Promise((r) => setTimeout(r, 15))) if (Date.now() > deadline) throw new Error(`never observed:\n${last()}`);
+        };
+        const check = (when: string) => {
+          const lines = last().replace(/\n$/, "").split("\n");
+          const label = `columns ${columns} project ${pick} ${when}`;
+          expect(lines.length, label).toBeLessThanOrEqual(24);
+          expect(Math.max(...lines.map((l) => stringWidth(l))), label).toBeLessThanOrEqual(columns);
+          expect(squash(last()), label).toContain("Up/Down");
+        };
+        try {
+          await until(() => last().includes("claude-code") || last().includes("Agents"));
+          stdin.write("4");
+          await until(() => squash(last()).includes("Up/Down"));
+          for (let i = 0; i < pick; i++) {
+            stdin.write("j");
+            await new Promise((r) => setTimeout(r, 60));
+          }
+          await new Promise((r) => setTimeout(r, 100));
+          check("before scrolling");
+          for (let i = 0; i < 4; i++) {
+            stdin.write("d");
+            await new Promise((r) => setTimeout(r, 60));
+          }
+          check("after scrolling");
+        } finally {
+          instance.unmount();
+        }
+      }
+    }
+  }, 120_000);
 
   it("A4: d and u scroll the project details, so every line can be reached", async () => {
     const example = await readFile("examples/project.json", "utf8");

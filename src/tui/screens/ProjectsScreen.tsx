@@ -1,5 +1,5 @@
 import { Box, Text } from "ink";
-import { escapeControl, projectDetailLines, windowAround, wrapToWidth, type ProjectsData } from "../navigation.ts";
+import { escapeControl, projectDetailLines, tabLines, windowAround, wrapToWidth, type ProjectsData } from "../navigation.ts";
 import type { Loaded } from "../state.ts";
 
 export interface ProjectsScreenProps {
@@ -11,9 +11,6 @@ export interface ProjectsScreenProps {
   /** How many detail lines are scrolled off the top. */
   scroll?: number;
 }
-
-/** The width of the header line (title and five tabs); a narrower terminal wraps it. */
-const TABS_WIDTH = 80;
 
 /** One screen row; every row is cut to the terminal width beforehand, so the terminal never wraps one. */
 interface Row {
@@ -47,7 +44,7 @@ export function ProjectsScreen({ data, selected, rows = 24, columns = 80, scroll
   const change = wrap(project.rewritable ? `To change it, edit ${file} by hand, or rewrite it with: factory init --repo <repo> --force` : `To change it, edit ${file} by hand.`);
   const hint = wrap("Up/Down or j/k pick a project, d/u scroll the details, r reads them again.", { dim: true });
   // Rows left under the tabs and their margin, before the fixed parts and the two blank rows between the blocks.
-  const available = rows - Math.ceil(TABS_WIDTH / columns) - 1;
+  const available = rows - tabLines("projects", columns).length - 1;
   const listRows = Math.min(projects.length, Math.max(3, Math.floor(available / 4)));
   const { start, end } = windowAround(projects.length, row, listRows);
   const names: Row[] = projects.slice(start, end).map((p, offset) => {

@@ -197,7 +197,7 @@ export function ConfigApp({ actions, onQuit }: ConfigAppProps) {
 
   return (
     <Box flexDirection="column">
-      <Tabs current={model.screen} />
+      <Tabs current={model.screen} columns={columns} />
       <Box marginTop={1} flexDirection="column">
         {model.screen === "agents" ? (
           <AgentsScreen
