@@ -7,6 +7,9 @@ import { FACTORY_HOME } from "../adapters/projectRegistry.ts";
 
 export const DEFAULT_GLOBAL_SETTINGS = join(FACTORY_HOME, "check.json");
 
+/** The git call that decides whether a folder is inside a repository (a bare one and the git directory included). */
+export const COMMON_DIR_ARGS = ["rev-parse", "--git-common-dir"];
+
 export interface Seal {
   identity: string;
   lenses: string[];
@@ -22,6 +25,15 @@ export interface Mode {
   decidedBy: "default" | "global" | "repo";
 }
 
+/** The effective mode from the two switches: an explicit "off" anywhere wins; then an explicit "on"; nobody choosing means on. */
+export function resolveMode(repo?: string, global?: string): Mode {
+  if (repo === "off") return { on: false, decidedBy: "repo" };
+  if (global === "off") return { on: false, decidedBy: "global" };
+  if (repo === "on") return { on: true, decidedBy: "repo" };
+  if (global === "on") return { on: true, decidedBy: "global" };
+  return { on: true, decidedBy: "default" };
+}
+
 const readJson = async <T>(path: string): Promise<T | undefined> => {
   try {
     return JSON.parse(await readFile(path, "utf8")) as T;
@@ -29,6 +41,18 @@ const readJson = async <T>(path: string): Promise<T | undefined> => {
     return undefined;
   }
 };
+
+/** The global switch of a settings file, undefined when the file is missing, unreadable or sets none. */
+export async function readGlobalMode(file: string): Promise<string | undefined> {
+  return (await readJson<{ mode?: string }>(file))?.mode;
+}
+
+/** Stores the global switch, keeping every other key of the settings file. */
+export async function writeGlobalMode(file: string, mode: "on" | "off"): Promise<void> {
+  const current = (await readJson<Record<string, unknown>>(file)) ?? {};
+  await mkdir(dirname(file), { recursive: true });
+  await writeFile(file, JSON.stringify({ ...current, mode }, null, 2) + "\n");
+}
 
 /** How long a command waits for another one updating the same worktree's review, and when a lock counts as abandoned. */
 export const LOCK_WAIT_MS = 10_000;
@@ -69,7 +93,7 @@ export class CheckStore {
     private readonly repoRoot: string,
     private readonly globalSettings: string = DEFAULT_GLOBAL_SETTINGS,
   ) {
-    const common = execFileSync("git", ["rev-parse", "--git-common-dir"], { cwd: repoRoot, encoding: "utf8" }).trim();
+    const common = execFileSync("git", COMMON_DIR_ARGS, { cwd: repoRoot, encoding: "utf8" }).trim();
     this.dir = join(resolve(repoRoot, common), "factory-check");
   }
 
@@ -178,21 +202,19 @@ export class CheckStore {
   }
 
   async mode(): Promise<Mode> {
+    const { repo, global } = await this.scopes();
+    return resolveMode(repo, global);
+  }
+
+  /** The raw value of each switch (the per-repository file and the global settings file); unset is undefined. */
+  async scopes(): Promise<{ repo?: string; global?: string }> {
     const repo = (await readFile(join(this.dir, "mode"), "utf8").catch(() => "")).trim();
-    const global = (await readJson<{ mode?: string }>(this.globalSettings))?.mode;
-    // An explicit "off" anywhere wins; then an explicit "on"; nobody choosing means on.
-    if (repo === "off") return { on: false, decidedBy: "repo" };
-    if (global === "off") return { on: false, decidedBy: "global" };
-    if (repo === "on") return { on: true, decidedBy: "repo" };
-    if (global === "on") return { on: true, decidedBy: "global" };
-    return { on: true, decidedBy: "default" };
+    return { repo: repo || undefined, global: await readGlobalMode(this.globalSettings) };
   }
 
   async setMode(mode: "on" | "off", scope: "global" | "repo"): Promise<void> {
     if (scope === "repo") return this.write("mode", `${mode}\n`);
-    const current = (await readJson<Record<string, unknown>>(this.globalSettings)) ?? {};
-    await mkdir(dirname(this.globalSettings), { recursive: true });
-    await writeFile(this.globalSettings, JSON.stringify({ ...current, mode }, null, 2) + "\n");
+    return writeGlobalMode(this.globalSettings, mode);
   }
 
   /** The correction a review in this worktree asked for, waiting for `factory check confirm`. */
