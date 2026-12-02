@@ -2,7 +2,7 @@ import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { runProcess } from "../../src/adapters/commandRunner.ts";
+import { pathEntryFolders, runProcess } from "../../src/adapters/commandRunner.ts";
 import { resolveOnPath, runCommand } from "../../src/harness/claudeMcp.ts";
 
 /**
@@ -114,6 +114,65 @@ describe("resolving a command on PATH", () => {
   it("returns nothing when no absolute PATH folder has the command", async () => {
     expect(await resolveOnPath("claude", { PATH: `.;cwd;${join(root, "bin")}` }, "win32")).toBeUndefined();
     expect(await resolveOnPath("claude", {}, "win32")).toBeUndefined();
+  });
+
+  it("strips one pair of double quotes from a Windows PATH entry before checking it", async () => {
+    await writeFile(join(root, "bin", "claude.cmd"), "@echo off\r\n");
+    expect(await resolveOnPath("claude", { PATH: `"${join(root, "bin")}"` }, "win32")).toBe(join(root, "bin", "claude.cmd"));
+    expect(await resolveOnPath("claude", { PATH: `.;"${join(root, "bin")}";x` }, "win32")).toBe(join(root, "bin", "claude.cmd"));
+  });
+
+  it("keeps skipping unbalanced, empty, relative and doubly quoted entries after the quotes are stripped", async () => {
+    await writeFile(join(root, "bin", "claude.cmd"), "@echo off\r\n");
+    const bin = join(root, "bin");
+    for (const entry of [`"${bin}`, `${bin}"`, '""', '"cwd"', '".\\cwd"', `""${bin}""`, `"${bin}"x`, '"C:\\a"\\"b"']) {
+      expect(await resolveOnPath("claude", { PATH: entry }, "win32"), entry).toBeUndefined();
+    }
+    // A UNC entry is absolute with or without quotes, so quoting it changes nothing.
+    const unc = "\\\\factory-no-such-host\\share\\bin";
+    expect(await resolveOnPath("claude", { PATH: `"${unc}"` }, "win32")).toBe(await resolveOnPath("claude", { PATH: unc }, "win32"));
+  });
+
+  it("never trusts a PATH entry with three or more leading slashes, which collapse to a drive-rooted path", () => {
+    // Backslash-led entries are rejected on every host.
+    expect(pathEntryFolders('"\\\\\\x\\bin";"\\//x"', "win32")).toEqual([]);
+    // A POSIX host that simulates win32 also takes its own absolute paths (see pathEntryFolders), so these are Windows-only.
+    if (process.platform === "win32") expect(pathEntryFolders('"///x/bin";"////x";"//\\\\x"', "win32")).toEqual([]);
+    expect(pathEntryFolders('"//host/share";"\\\\host\\share"', "win32")).toEqual(["//host/share", "\\\\host\\share"]);
+  });
+
+  it("never trusts a quoted drive-rooted PATH entry, which follows the current drive", async () => {
+    expect(pathEntryFolders('"\\x\\bin";"\\"', "win32")).toEqual([]);
+    // On a POSIX host simulating win32 "/x/bin" is its own absolute path, so rejecting it is a Windows-only rule.
+    if (process.platform === "win32") expect(pathEntryFolders('"/x/bin"', "win32")).toEqual([]);
+    expect(pathEntryFolders('"C:\\x\\bin";"d:/x";"\\\\host\\share\\bin";"\\\\?\\C:\\bin"', "win32")).toEqual([
+      "C:\\x\\bin",
+      "d:/x",
+      "\\\\host\\share\\bin",
+      "\\\\?\\C:\\bin",
+    ]);
+    if (process.platform !== "win32") return;
+    await writeFile(join(root, "bin", "claude.cmd"), "@echo off\r\n");
+    // From a folder on the same drive the folder without its drive exists, so a lookup that trusted it would find the file.
+    const rooted = join(root, "bin").slice(2);
+    const originalCwd = process.cwd();
+    process.chdir(root);
+    try {
+      expect(await resolveOnPath("claude", { PATH: rooted }, "win32")).toBe(join(rooted, "claude.cmd"));
+      expect(await resolveOnPath("claude", { PATH: `"${rooted}"` }, "win32")).toBeUndefined();
+      expect(await resolveOnPath("claude", { PATH: `"${rooted.replace(/\\/g, "/")}"` }, "win32")).toBeUndefined();
+    } finally {
+      process.chdir(originalCwd);
+    }
+  });
+
+  it("does not strip quotes on POSIX, where they are legal path characters", async () => {
+    expect(pathEntryFolders('/q/"a"/b:"/x":/y', "linux")).toEqual(['/q/"a"/b', "/y"]);
+    if (process.platform === "win32") return;
+    await mkdir(join(root, '"q"'));
+    await writeFile(join(root, '"q"', "claude"), "");
+    expect(await resolveOnPath("claude", { PATH: join(root, '"q"') }, "linux")).toBe(join(root, '"q"', "claude"));
+    expect(await resolveOnPath("claude", { PATH: `"${join(root, "bin")}"` }, "linux")).toBeUndefined();
   });
 
   it("follows PATH order and then PATHEXT order, skipping extensions it cannot run", async () => {
