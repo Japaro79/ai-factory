@@ -1,12 +1,13 @@
 import { Box, useApp, useInput, useStdout } from "ink";
-import { useCallback, useEffect, useState } from "react";
-import type { AgentId } from "../harness/rules.ts";
-import { moveSelection, nextScreen, outputBudget, SCREENS, screenForKey, stepForKey, terminalRows, type ScreenId } from "./navigation.ts";
-import { AgentsScreen, type AgentsView } from "./screens/AgentsScreen.tsx";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { CONFIRM_MARKS, initialModel, outputBudget, reduce, SCREENS, terminalRows, type Effect, type Event, type Model } from "./navigation.ts";
+import { AgentsScreen } from "./screens/AgentsScreen.tsx";
+import { CheckpointScreen } from "./screens/CheckpointScreen.tsx";
 import { ComingSoonScreen } from "./screens/ComingSoonScreen.tsx";
 import { HealthScreen } from "./screens/HealthScreen.tsx";
+import { ModelsScreen } from "./screens/ModelsScreen.tsx";
 import { Tabs } from "./screens/Tabs.tsx";
-import { agentActions, type AgentAction, type AgentStatus, type Outcome, type Settings, type TuiActions } from "./state.ts";
+import type { Outcome, TuiActions } from "./state.ts";
 
 export interface ConfigAppProps {
   actions: TuiActions;
@@ -15,7 +16,7 @@ export interface ConfigAppProps {
 }
 
 /** The rows each screen keeps for its own text around a long output (tabs, lists, titles and the prompt). */
-const RESERVED_ROWS = { agents: 14, health: 6 } as const;
+const RESERVED_ROWS = { agents: 14, models: 9, health: 6, checkpoint: 14 } as const;
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
 /** A step that rejected, shown like a failed command so the view always moves on. */
@@ -35,117 +36,182 @@ function useRows(): number {
   return rows;
 }
 
+/** Never rejects: a read that fails becomes a message, so the screen never stays on "Reading" or "busy". */
+async function reloadAgents(actions: TuiActions, dispatch: (event: Event) => void): Promise<void> {
+  try {
+    dispatch({ type: "agentsLoaded", overview: await actions.loadOverview() });
+  } catch (error) {
+    dispatch({ type: "agentsFailed", error: messageOf(error) });
+  }
+}
+
+/** Runs one effect of a step; whatever it finds out comes back as an event. */
+function perform(effect: Effect, actions: TuiActions, dispatch: (event: Event) => void, quit: () => void): void {
+  switch (effect.kind) {
+    case "quit":
+      return quit();
+    case "previewAgent": {
+      const { agent, action } = effect;
+      return void actions.preview(agent, action).then(
+        (outcome) => dispatch({ type: "agentPreviewed", agent, action, outcome }),
+        (error: unknown) => dispatch({ type: "agentPreviewed", agent, action, outcome: failed(error) }),
+      );
+    }
+    case "runAgent": {
+      const { agent, action } = effect;
+      return void actions
+        .run(agent, action)
+        .catch(failed)
+        .then(async (outcome) => {
+          dispatch({ type: "wrote" });
+          try {
+            await reloadAgents(actions, dispatch);
+          } finally {
+            dispatch({ type: "agentFinished", agent, action, outcome });
+          }
+        });
+    }
+    case "previewModel": {
+      const { subagent, agent, text } = effect;
+      return void actions.previewModel(subagent, agent, text).then(
+        (preview) => dispatch({ type: "modelPreviewed", preview, typed: text }),
+        (error: unknown) => dispatch({ type: "modelFailed", subagent, agent, outcome: failed(error) }),
+      );
+    }
+    case "previewCheckpoint": {
+      const { choice } = effect;
+      return void actions.previewCheckpoint(choice).then(
+        (preview) => dispatch({ type: "checkpointPreviewed", preview }),
+        (error: unknown) => dispatch({ type: "checkpointFailed", choice, outcome: failed(error) }),
+      );
+    }
+    case "saveCheckpoint": {
+      const { choice } = effect;
+      return void actions
+        .saveCheckpoint(choice)
+        .catch(failed)
+        .then((outcome) => dispatch({ type: "checkpointSaved", choice, outcome }));
+    }
+    case "saveModel": {
+      const { subagent, agent, text } = effect;
+      return void actions
+        .saveModel(subagent, agent, text)
+        .catch(failed)
+        .then((outcome) => dispatch({ type: "modelSaved", subagent, agent, outcome }));
+    }
+  }
+}
+
 /**
- * The container of `factory config`: it owns the state, reads the keys and calls the state actions. The screens only
- * render the props it passes. A writing action always shows its dry run first and runs only after `y`.
+ * The container of `factory config`: it holds the model, feeds it the keys and the results of its effects, and renders
+ * it. All routing state lives in the model, which `dispatch` replaces synchronously (Ink hands every key of one stdin
+ * chunk to the handler before it renders again), so each key acts on the result of the key before it. A writing action
+ * always shows its dry run first and runs only after `y` on a prompt that has been written to the terminal.
  */
 export function ConfigApp({ actions, onQuit }: ConfigAppProps) {
   const { exit } = useApp();
+  const { stdout } = useStdout();
   const rows = useRows();
-  const [screen, setScreen] = useState<ScreenId>("agents");
-  const [agents, setAgents] = useState<AgentStatus[]>();
-  const [settings, setSettings] = useState<Settings>();
-  const [agentsError, setAgentsError] = useState<string>();
-  const [selected, setSelected] = useState(0);
-  const [view, setView] = useState<AgentsView>({ kind: "list" });
-  const [health, setHealth] = useState<Outcome>();
+  const [model, setModel] = useState<Model>(initialModel);
+  const live = useRef<Model>(initialModel);
 
-  // Never rejects: a read that fails becomes a message, so the screen never stays on "Reading" or "busy".
-  const reloadAgents = useCallback(async () => {
-    try {
-      const overview = await actions.loadOverview();
-      if (overview.agents) setAgents(overview.agents);
-      if (overview.settings) setSettings(overview.settings);
-      setAgentsError(overview.error);
-    } catch (error) {
-      setAgentsError(messageOf(error));
-    }
-  }, [actions]);
+  const dispatch = useCallback(
+    function dispatch(event: Event) {
+      const step = reduce(live.current, event);
+      if (step.model !== live.current) {
+        live.current = step.model;
+        setModel(step.model);
+      }
+      const quit = () => {
+        onQuit?.();
+        exit();
+      };
+      for (const effect of step.effects) perform(effect, actions, dispatch, quit);
+    },
+    [actions, exit, onQuit],
+  );
+
+  // A committed React render is not a painted one: Ink throttles its frames (maxFps, 30 by default) before it writes
+  // them. The only proof that a prompt reached the terminal is Ink writing it to stdout, so a write that carries the
+  // prompt marks the preview painted, and only then does the model take a y as a confirmation.
+  useEffect(() => {
+    const original = stdout.write;
+    const watching = function (this: unknown, ...args: Parameters<typeof original>) {
+      const written = (original as (...rest: unknown[]) => boolean).apply(stdout, args);
+      const text = args[0];
+      if (typeof text === "string" && CONFIRM_MARKS.some((mark) => text.includes(mark))) dispatch({ type: "painted" });
+      return written;
+    } as typeof original;
+    stdout.write = watching;
+    return () => {
+      if (stdout.write === watching) stdout.write = original;
+    };
+  }, [stdout, dispatch]);
 
   useEffect(() => {
-    void reloadAgents();
-  }, [reloadAgents]);
+    void reloadAgents(actions, dispatch);
+  }, [actions, dispatch]);
 
   useEffect(() => {
-    if (screen === "health" && !health) void actions.loadHealth().then(setHealth, (error: unknown) => setHealth(failed(error)));
-  }, [screen, health, actions]);
+    if (model.screen === "health" && !model.health) void actions.loadHealth().then((health) => dispatch({ type: "healthLoaded", health }), (error: unknown) => dispatch({ type: "healthLoaded", health: failed(error) }));
+  }, [model.screen, model.health, actions, dispatch]);
 
-  const quit = () => {
-    onQuit?.();
-    exit();
-  };
-
-  /** Shows the dry run of an agent action on the Agents screen; only y runs it. */
-  const previewAction = (agent: AgentId, action: AgentAction) => {
-    setView({ kind: "busy", message: `Previewing factory setup ${action} --agent ${agent} --dry-run...` });
-    void actions.preview(agent, action).then(
-      (outcome) => setView({ kind: "preview", agent, action, outcome }),
-      (error: unknown) => setView({ kind: "preview", agent, action, outcome: failed(error) }),
-    );
-  };
-
-  useInput((input, key) => {
-    // A preview runs only on y; every other key cancels it, writing nothing.
-    if (view.kind === "preview") {
-      if (input === "y" && view.outcome.code === 0) {
-        const { agent, action } = view;
-        setView({ kind: "busy", message: `Running factory setup ${action} --agent ${agent}...` });
-        void actions
-          .run(agent, action)
-          .catch(failed)
-          .then(async (outcome) => {
-            // After a real write the doctor is read again the next time Health shows.
-            setHealth(undefined);
-            try {
-              await reloadAgents();
-            } finally {
-              setView({ kind: "result", agent, action, outcome });
-            }
-          });
-      } else {
-        setView({ kind: "list", notice: "Cancelled; nothing changed." });
-      }
-      return;
+  useEffect(() => {
+    if (model.screen === "models" && !model.models) {
+      void actions.loadModels().then(
+        (models) => dispatch({ type: "modelsLoaded", models }),
+        (error: unknown) => dispatch({ type: "modelsLoaded", models: { error: messageOf(error) } }),
+      );
     }
-    if (view.kind === "result") {
-      setView({ kind: "list" });
-      return;
-    }
-    if (view.kind === "busy") return;
-    if (view.kind === "actions") {
-      const step = stepForKey(input, key);
-      if (step) setView({ ...view, index: moveSelection(view.index, step, view.actions.length) });
-      else if (key.return) previewAction(view.agent, view.actions[view.index]!);
-      else if (key.escape || input === "q") setView({ kind: "list" });
-      return;
-    }
+  }, [model.screen, model.models, actions, dispatch]);
 
-    if (input === "q" || key.escape) return quit();
-    if (key.tab) return setScreen(nextScreen(screen, key.shift));
-    const chosen = screenForKey(input);
-    if (chosen) return setScreen(chosen);
-
-    if (screen === "agents" && agents) {
-      const step = stepForKey(input, key);
-      if (step) setSelected(moveSelection(selected, step, agents.length));
-      else if (key.return) {
-        const agent = agents[selected]!;
-        setView({ kind: "actions", agent: agent.agent, actions: agentActions(agent.installed), index: 0 });
-      }
-    } else if (screen === "health" && input === "r") {
-      setHealth(undefined);
+  useEffect(() => {
+    if (model.modelsView.kind === "roles" && !model.roles) {
+      void actions.loadRoles().then(
+        (roles) => dispatch({ type: "rolesLoaded", roles }),
+        (error: unknown) => dispatch({ type: "rolesLoaded", roles: { error: messageOf(error) } }),
+      );
     }
-  });
+  }, [model.modelsView, model.roles, actions, dispatch]);
 
-  const current = SCREENS.find((s) => s.id === screen)!;
+  useEffect(() => {
+    if (model.screen === "checkpoint" && !model.checkpoint) {
+      void actions.loadCheckpoint().then(
+        (checkpoint) => dispatch({ type: "checkpointLoaded", checkpoint }),
+        (error: unknown) => dispatch({ type: "checkpointLoaded", checkpoint: { error: messageOf(error) } }),
+      );
+    }
+  }, [model.screen, model.checkpoint, actions, dispatch]);
+
+  useInput((input, key) => dispatch({ type: "key", input, key }));
+
+  const current = SCREENS.find((s) => s.id === model.screen)!;
   return (
     <Box flexDirection="column">
-      <Tabs current={screen} />
+      <Tabs current={model.screen} />
       <Box marginTop={1} flexDirection="column">
-        {screen === "agents" ? (
-          <AgentsScreen agents={agents} settings={settings} selected={selected} view={view} error={agentsError} maxLines={outputBudget(rows, RESERVED_ROWS.agents)} />
-        ) : screen === "health" ? (
-          <HealthScreen health={health} maxLines={outputBudget(rows, RESERVED_ROWS.health)} />
+        {model.screen === "agents" ? (
+          <AgentsScreen
+            agents={model.agents}
+            settings={model.settings}
+            selected={model.selected}
+            view={model.view}
+            error={model.agentsError}
+            maxLines={outputBudget(rows, RESERVED_ROWS.agents)}
+          />
+        ) : model.screen === "models" ? (
+          <ModelsScreen
+            table={model.models}
+            roles={model.roles}
+            selected={model.modelRow}
+            column={model.modelColumn}
+            view={model.modelsView}
+            maxLines={outputBudget(rows, RESERVED_ROWS.models)}
+          />
+        ) : model.screen === "checkpoint" ? (
+          <CheckpointScreen status={model.checkpoint} selected={model.checkRow} view={model.checkView} maxLines={outputBudget(rows, RESERVED_ROWS.checkpoint)} />
+        ) : model.screen === "health" ? (
+          <HealthScreen health={model.health} maxLines={outputBudget(rows, RESERVED_ROWS.health)} />
         ) : (
           <ComingSoonScreen label={current.label} />
         )}
