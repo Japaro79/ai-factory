@@ -18,6 +18,8 @@ export interface Commit {
   merge: boolean;
   /** The pull request that brought this commit in, when known from a merge commit. */
   pr?: number;
+  /** For a merge commit, the shas of the commits it brought in. */
+  brought?: string[];
 }
 
 export interface Entry {
@@ -32,7 +34,6 @@ export interface Entry {
   breakingNote?: string;
   pr?: number;
   issues: number[];
-  revertOf?: string;
 }
 
 export type Level = "major" | "minor" | "patch";
@@ -43,43 +44,67 @@ const HEADER = /^(\w+)(?:\(([^)]+)\))?(!)?: (.+)$/;
 const PR_SUFFIX = /\s*\(#(\d+)\)\s*$/;
 const REVERT = /^Revert "(.+)"$/;
 const ISSUE_REF = /\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?|refs?)\s+#(\d+)/gi;
-const BREAKING_FOOTER = /^BREAKING[ -]CHANGE:\s*(.*)$/m;
+const BREAKING_FOOTER = /^BREAKING[ -]CHANGE:[ \t]*(.*)$/m;
+const REVERTED_SHA = /This reverts commit ([0-9a-f]{7,40})/;
+
+/** A BREAKING CHANGE counts only inside the trailing footer block (the last paragraph, when it is `Token: value` lines). */
+function breakingFooter(body: string): RegExpExecArray | null {
+  const last = body.replaceAll("\r\n", "\n").trim().split(/\n[ \t]*\n/).pop() ?? "";
+  return /^(?:BREAKING CHANGE|[\w-]+)(?:: | #)/.test(last) ? BREAKING_FOOTER.exec(last) : null;
+}
 
 export function parseCommit(commit: Commit): Entry {
   const prMatch = PR_SUFFIX.exec(commit.subject);
   const raw = commit.subject.replace(PR_SUFFIX, "");
   const pr = prMatch ? Number(prMatch[1]) : commit.pr;
   const issues = [...commit.body.matchAll(ISSUE_REF)].map((m) => Number(m[1])).filter((n) => n !== pr);
-  const footer = BREAKING_FOOTER.exec(commit.body);
+  const footer = breakingFooter(commit.body);
   const base = { sha: commit.sha, raw, pr, issues: [...new Set(issues)] };
-  const revert = REVERT.exec(raw);
-  if (revert) return { ...base, type: "revert", description: raw, breaking: false, revertOf: revert[1] };
+  if (REVERT.test(raw)) return { ...base, type: "revert", description: raw, breaking: false };
   const header = HEADER.exec(raw);
   if (!header) return { ...base, description: raw, breaking: footer !== null };
   const [, type = "", scope, bang, description = ""] = header;
   return { ...base, type: type.toLowerCase(), scope, description, breaking: bang === "!" || footer !== null, breakingNote: footer?.[1]?.trim() || undefined };
 }
 
-/** The entries of a release: merge commits skipped, release commits left out, a revert cancelling what it undoes. */
+const stripPr = (subject: string) => subject.replace(PR_SUFFIX, "");
+
+/**
+ * The entries of a release: merge commits skipped, release commits left out. A revert is paired with the commit it
+ * undoes by the sha in its body (by subject when it has none); a commit is in effect unless an effective revert undoes
+ * it (so an even chain of reverts restores it) or a merge that brought it was reverted away.
+ */
 export function releaseEntries(commits: readonly Commit[]): Entry[] {
-  // `commits` is newest first, as git log prints it.
-  const entries = commits.filter((c) => !c.merge).map(parseCommit).filter((e) => !(e.type === "chore" && e.scope === "release"));
-  const dropped = new Set<Entry>();
-  for (const [i, revert] of entries.entries()) {
-    if (revert.revertOf === undefined || dropped.has(revert)) continue;
-    // The reverted commit is older, so it comes later in the list.
-    const target = entries.slice(i + 1).find((e) => !dropped.has(e) && e.type !== "revert" && e.raw === revert.revertOf);
-    if (target) {
-      dropped.add(revert);
-      dropped.add(target);
-    }
+  // `commits` is newest first, as git log prints it, so a revert's target comes after it.
+  const revertsOf = new Map<Commit, Commit[]>();
+  const paired = new Set<Commit>();
+  for (const [i, c] of commits.entries()) {
+    const inner = REVERT.exec(stripPr(c.subject))?.[1];
+    if (inner === undefined) continue;
+    const sha = REVERTED_SHA.exec(c.body)?.[1];
+    const older = commits.slice(i + 1);
+    const target = sha ? older.find((o) => o.sha.startsWith(sha) || sha.startsWith(o.sha)) : older.find((o) => stripPr(o.subject) === stripPr(inner));
+    if (!target) continue;
+    revertsOf.set(target, [...(revertsOf.get(target) ?? []), c]);
+    paired.add(c);
   }
-  return entries.filter((e) => !dropped.has(e));
+  const memo = new Map<Commit, boolean>();
+  const effective = (c: Commit): boolean => {
+    const known = memo.get(c);
+    if (known !== undefined) return known;
+    const value = !(revertsOf.get(c) ?? []).some(effective) && !commits.some((m) => m.brought?.includes(c.sha) && !effective(m));
+    memo.set(c, value);
+    return value;
+  };
+  return commits
+    .filter((c) => !c.merge && !paired.has(c) && effective(c))
+    .map(parseCommit)
+    .filter((e) => !(e.type === "chore" && e.scope === "release"));
 }
 
-/** The bump the entries call for, or undefined when nothing is releasable. Breaking bumps minor while major is 0. */
-export function bumpLevel(entries: readonly Entry[], current: string): Level | undefined {
-  if (entries.some((e) => e.breaking)) return Number(current.split(".")[0]) >= 1 ? "major" : "minor";
+/** The bump the entries call for, or undefined when nothing is releasable. A breaking change is always major. */
+export function bumpLevel(entries: readonly Entry[]): Level | undefined {
+  if (entries.some((e) => e.breaking)) return "major";
   if (entries.some((e) => e.type === "feat")) return "minor";
   if (entries.some((e) => e.type === "fix" || e.type === "revert")) return "patch";
   return undefined;
@@ -100,7 +125,7 @@ export function bumpVersion(current: string, level: Level): string {
 }
 
 export function nextVersion(current: string, entries: readonly Entry[]): { version: string; level: Level } | undefined {
-  const level = bumpLevel(entries, current);
+  const level = bumpLevel(entries);
   return level ? { version: bumpVersion(current, level), level } : undefined;
 }
 
@@ -141,16 +166,18 @@ export function lastTag(cwd: string): string | undefined {
 export function readCommits(cwd: string, since?: string): Commit[] {
   const range = since ? [`${since}..HEAD`] : ["HEAD"];
   const prOf = new Map<string, number>();
+  const broughtBy = new Map<string, string[]>();
   for (const m of git(cwd, ["log", "--merges", "--format=%H%x1f%s", ...range]).split("\n").filter(Boolean)) {
     const [sha = "", subject = ""] = m.split("\x1f");
+    const brought = git(cwd, ["rev-list", `${sha}^1..${sha}^2`]).split("\n").filter(Boolean);
+    broughtBy.set(sha, brought);
     const pr = /^Merge pull request #(\d+)\b/.exec(subject)?.[1];
-    if (!pr) continue;
-    for (const brought of git(cwd, ["rev-list", `${sha}^1..${sha}^2`]).split("\n").filter(Boolean)) prOf.set(brought, Number(pr));
+    if (pr) for (const b of brought) prOf.set(b, Number(pr));
   }
   const log = git(cwd, ["log", "--format=%H%x1f%P%x1f%s%x1f%b%x1e", ...range]);
   return log.split("\x1e").map((r) => r.replace(/^\n/, "")).filter(Boolean).map((record) => {
     const [sha = "", parents = "", subject = "", body = ""] = record.split("\x1f");
-    return { sha, subject, body, merge: parents.split(" ").filter(Boolean).length > 1, pr: prOf.get(sha) };
+    return { sha, subject, body, merge: parents.split(" ").filter(Boolean).length > 1, pr: prOf.get(sha), brought: broughtBy.get(sha) };
   });
 }
 
@@ -181,11 +208,20 @@ export interface Prepared {
   written: string[];
 }
 
+function readJson(file: string, text: string): { version?: string; packages?: Record<string, { version?: string }> } {
+  if (text.charCodeAt(0) === 0xfeff) throw new ReleaseError(`${file} starts with a byte order mark; remove it first.`);
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw new ReleaseError(`${file} is not valid JSON.`);
+  }
+}
+
 /** Sets the root version, keeping the file as npm writes it (and its line endings); refuses a file it would reformat. */
 function withVersion(file: string, text: string, version: string, lock: boolean): string {
   const crlf = text.includes("\r\n");
   const lf = text.replaceAll("\r\n", "\n");
-  const data = JSON.parse(lf) as { version?: string; packages?: Record<string, { version?: string }> };
+  const data = readJson(file, lf);
   if (JSON.stringify(data, null, 2) + "\n" !== lf) throw new ReleaseError(`${file} is not formatted as npm writes it; refusing to rewrite it.`);
   data.version = version;
   const root = data.packages?.[""];
@@ -199,7 +235,7 @@ export function prepareRelease(options: PrepareOptions): Prepared {
   if (!dryRun && git(cwd, ["status", "--porcelain"]).trim()) throw new ReleaseError("The working tree is not clean: commit or stash your changes first.");
   const pkgFile = join(cwd, "package.json");
   const pkgText = readFileSync(pkgFile, "utf8");
-  const current = (JSON.parse(pkgText) as { version?: string }).version ?? "";
+  const current = readJson("package.json", pkgText).version ?? "";
   parts(current);
   const since = lastTag(cwd);
   if (since && since.slice(1) !== current) {

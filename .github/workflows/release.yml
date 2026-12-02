@@ -46,9 +46,11 @@ jobs:
             exit 0
           fi
           notes="release-notes/${tag}.md"
+          # A version without notes was not prepared with npm run release:prepare (which always writes them): not a release.
           if [ ! -f "$notes" ]; then
-            echo "Missing ${notes}: run npm run release:prepare and merge its files."
-            exit 1
+            echo "::notice::No ${notes}: this version is not released. Run npm run release:prepare to prepare one."
+            exit 0
           fi
-          # Creates the tag on this commit and the release together; it fails, never overwrites, if either exists.
+          # The tag does not exist (checked above), so this creates it on this commit together with the release.
+          # Concurrent runs are serialized; if a release for the tag somehow exists, gh fails and overwrites nothing.
           gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$tag" --notes-file "$notes"

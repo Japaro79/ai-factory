@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -26,15 +26,31 @@ describe("version computation over commit lists", () => {
     expect(nextVersion("0.1.0", entries(commit("docs: a"), commit("chore: b"), commit("test: c"), commit("tidy up")))).toBeUndefined();
   });
 
-  it("a bang or a BREAKING CHANGE footer is breaking: minor while 0.x, major from 1.0", () => {
+  it("a bang or a BREAKING CHANGE footer is breaking: always major, also while 0.x", () => {
     const bang = entries(commit("feat(api)!: drop x"));
     const footer = entries(commit("fix: y", "Explains.\n\nBREAKING CHANGE: x is gone"));
     expect(bang[0]).toMatchObject({ breaking: true, scope: "api" });
     expect(footer[0]).toMatchObject({ breaking: true, breakingNote: "x is gone" });
-    expect(nextVersion("0.4.2", bang)).toEqual({ version: "0.5.0", level: "minor" });
-    expect(nextVersion("0.4.2", footer)).toEqual({ version: "0.5.0", level: "minor" });
+    expect(nextVersion("0.1.0", entries(commit("feat!: drop x")))).toEqual({ version: "1.0.0", level: "major" });
+    expect(nextVersion("0.4.2", bang)).toEqual({ version: "1.0.0", level: "major" });
+    expect(nextVersion("0.4.2", footer)).toEqual({ version: "1.0.0", level: "major" });
     expect(nextVersion("1.4.2", bang)).toEqual({ version: "2.0.0", level: "major" });
     expect(nextVersion("1.4.2", footer)).toEqual({ version: "2.0.0", level: "major" });
+  });
+
+  it("accepts the hyphen form, and only in the trailing footer block", () => {
+    expect(entries(commit("fix: a", "BREAKING-CHANGE: b"))[0]).toMatchObject({ breaking: true, breakingNote: "b" });
+    expect(entries(commit("fix: a", "Why.\n\nCloses #1\nBREAKING CHANGE: b"))[0]).toMatchObject({ breaking: true });
+    // In the middle of the body, or in prose, it is not a footer.
+    expect(entries(commit("fix: a", "Intro.\n\nBREAKING CHANGE: b\n\nMore prose."))[0]?.breaking).toBe(false);
+    expect(entries(commit("fix: a", "Prose first\nBREAKING CHANGE: b"))[0]?.breaking).toBe(false);
+    expect(entries(commit("fix: a", "We said BREAKING CHANGE: b in prose"))[0]?.breaking).toBe(false);
+    expect(entries(commit("fix: a", "Closes #1\r\nBREAKING CHANGE: crlf"))[0]).toMatchObject({ breaking: true, breakingNote: "crlf" });
+  });
+
+  it("reads the type case-insensitively", () => {
+    expect(entries(commit("Feat(Cli): Add x"))[0]).toMatchObject({ type: "feat", scope: "Cli" });
+    expect(nextVersion("0.1.0", entries(commit("FIX: y")))?.level).toBe("patch");
   });
 
   it("skips merge commits and counts the commits they brought", () => {
@@ -51,6 +67,46 @@ describe("version computation over commit lists", () => {
     const list = entries(commit('Revert "feat: add x"'), commit("fix: y"), commit("feat: add x"));
     expect(list.map((e) => e.raw)).toEqual(["fix: y"]);
     expect(nextVersion("0.1.0", list)?.version).toBe("0.1.1");
+  });
+
+  const sha = (n: number) => n.toString(16).padStart(40, "0");
+  const revertBody = (n: number) => `This reverts commit ${sha(n)}.`;
+
+  it("pairs a revert by the sha in its body, a revert of a revert restoring the commit", () => {
+    const x = commit("feat: add x", "", { sha: sha(1) });
+    const r1 = commit('Revert "feat: add x"', revertBody(1), { sha: sha(2) });
+    const r2 = commit('Revert "Revert "feat: add x""', revertBody(2), { sha: sha(3) });
+    expect(entries(r1, x)).toEqual([]);
+    const restored = entries(r2, r1, x);
+    expect(restored.map((e) => e.raw)).toEqual(["feat: add x"]);
+    expect(nextVersion("0.1.0", restored)?.level).toBe("minor");
+    // Three reverts: undone again.
+    const r3 = commit('Revert "Revert "Revert "feat: add x"""', revertBody(3), { sha: sha(4) });
+    expect(entries(r3, r2, r1, x)).toEqual([]);
+  });
+
+  it("pairs by sha even when the subjects differ, and leaves a revert of an older release alone", () => {
+    const x = commit("feat: add x", "", { sha: sha(1) });
+    expect(entries(commit('Revert "something else"', revertBody(1)), x)).toEqual([]);
+    expect(entries(commit('Revert "feat: add x"', revertBody(9)), x).map((e) => e.type)).toEqual(["revert", "feat"]);
+  });
+
+  it("pairs by subject when the body has no sha, with or without the (#N) suffix", () => {
+    expect(entries(commit('Revert "feat: x (#12)"'), commit("feat: x (#12)"))).toEqual([]);
+    expect(entries(commit('Revert "feat: x" (#13)'), commit("feat: x (#12)"))).toEqual([]);
+  });
+
+  it("reverting a merge drops the commits that merge brought", () => {
+    const a = commit("feat: a", "", { sha: sha(1) });
+    const merge = commit("Merge pull request #5 from acme/a", "feat: a", { sha: sha(2), merge: true, brought: [sha(1)] });
+    const revert = commit('Revert "Merge pull request #5 from acme/a"', `This reverts commit ${sha(2)}, reversing changes made to ${sha(7)}.`, { sha: sha(3) });
+    const other = commit("fix: other");
+    const list = entries(revert, other, merge, a);
+    expect(list.map((e) => e.raw)).toEqual(["fix: other"]);
+    expect(nextVersion("0.1.0", list)?.level).toBe("patch");
+    // Reverting that revert brings the PR back.
+    const again = commit('Revert "Revert "Merge pull request #5 from acme/a""', revertBody(3), { sha: sha(4) });
+    expect(entries(again, revert, merge, a).map((e) => e.raw)).toEqual(["feat: a"]);
   });
 
   it("a revert of a commit from an earlier release is a patch, listed under Other", () => {
@@ -239,6 +295,30 @@ describe("prepareRelease in a temporary git repository", () => {
     expect(readFileSync(join(dir, "package.json"), "utf8")).toBe('{"name":"demo","version":"0.1.0"}\n');
   });
 
+  it("ignores a v* tag that HEAD cannot reach", () => {
+    g("checkout", "-b", "other");
+    commitFile("feat: elsewhere");
+    g("tag", "v9.0.0");
+    g("checkout", "main");
+    commitFile("fix: here");
+    // v9.0.0 is on another branch: using it would raise a mismatch, and the base would be wrong.
+    expect(prepareRelease({ cwd: dir, dryRun: true, now })).toMatchObject({ version: "0.1.1", since: undefined });
+  });
+
+  it("refuses a package.json or lock with a byte order mark, writing nothing", () => {
+    commitFile("feat: first");
+    const original = readFileSync(join(dir, "package.json"), "utf8");
+    writeFileSync(join(dir, "package.json"), "﻿" + original);
+    g("commit", "-am", "chore: bom");
+    expect(() => prepareRelease({ cwd: dir, dryRun: false, now })).toThrow("package.json starts with a byte order mark");
+    writeFileSync(join(dir, "package.json"), original);
+    writeFileSync(join(dir, "package-lock.json"), "﻿" + readFileSync(join(dir, "package-lock.json"), "utf8"));
+    g("commit", "-am", "chore: lock bom");
+    expect(() => prepareRelease({ cwd: dir, dryRun: false, now })).toThrow("package-lock.json starts with a byte order mark");
+    expect(pkgVersion()).toBe("0.1.0");
+    expect(readdirSync(dir)).not.toContain("release-notes");
+  });
+
   it("runs as a script: dry run exits 0 and prints the notes, a refusal exits 1", () => {
     commitFile("feat: first");
     const run = (...args: string[]) => spawnSync(process.execPath, [TSX_CLI, join(repoRoot, "scripts", "release.ts"), ...args], { cwd: dir, encoding: "utf8" });
@@ -298,5 +378,60 @@ describe("release workflow file", () => {
     expect(code.slice(guard, create)).toContain("exit 0");
     expect(code).toContain('--notes-file "$notes"');
     expect(code).not.toMatch(/--force|git tag|git push|release delete|release edit|git\/refs|-X (PATCH|DELETE)/);
+  });
+});
+
+describe("release workflow script, run against a stubbed gh", () => {
+  const windows = process.platform === "win32";
+  const bash = windows ? "C:/Program Files/Git/bin/bash.exe" : "bash";
+  const hasBash = !windows || existsSync(bash);
+  const yml = readFileSync(join(repoRoot, ".github", "workflows", "release.yml"), "utf8").replaceAll("\r\n", "\n").split("\n");
+  const script = yml
+    .slice(yml.findIndex((l) => l.trim() === "run: |") + 1)
+    .map((l) => l.slice(10))
+    .join("\n");
+  // The stub is a shell function defined inside the script, so the real gh can never be reached; calls are recorded.
+  const stub = 'gh() { echo "$@" >> calls.txt; if [ "$1" = api ]; then return "$GH_API"; fi; }\n';
+  let dir: string;
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "factory-workflow-"));
+  });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  const run = (version: string, tagExists: boolean, notes: boolean) => {
+    writeFileSync(join(dir, "package.json"), JSON.stringify({ version }));
+    if (notes) {
+      mkdirSync(join(dir, "release-notes"));
+      writeFileSync(join(dir, "release-notes", `v${version}.md`), "notes");
+    }
+    writeFileSync(join(dir, "run.sh"), stub + script);
+    const result = spawnSync(bash, ["run.sh"], { cwd: dir, encoding: "utf8", env: { ...process.env, GH_API: tagExists ? "0" : "1", GITHUB_REPOSITORY: "acme/shop", GITHUB_SHA: "abc123" } });
+    const calls = existsSync(join(dir, "calls.txt")) ? readFileSync(join(dir, "calls.txt"), "utf8").replaceAll("\r", "").trim().split("\n") : [];
+    return { result, calls };
+  };
+
+  it.skipIf(!hasBash)("does nothing when the tag already exists", () => {
+    const { result, calls } = run("1.2.3", true, true);
+    expect(result.status).toBe(0);
+    expect(calls).toEqual(["api repos/acme/shop/git/ref/tags/v1.2.3"]);
+  });
+
+  it.skipIf(!hasBash)("ends successfully with a notice, creating nothing, when the notes file is missing", () => {
+    const { result, calls } = run("1.2.3", false, false);
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain("::notice::No release-notes/v1.2.3.md");
+    expect(calls).toEqual(["api repos/acme/shop/git/ref/tags/v1.2.3"]);
+  });
+
+  it.skipIf(!hasBash)("creates the tag and release from the notes file when the tag is new", () => {
+    const { result, calls } = run("1.2.3", false, true);
+    expect(result.status).toBe(0);
+    expect(calls).toEqual(["api repos/acme/shop/git/ref/tags/v1.2.3", "release create v1.2.3 --repo acme/shop --target abc123 --title v1.2.3 --notes-file release-notes/v1.2.3.md"]);
+  });
+
+  it.skipIf(!hasBash)("fails on a version that is not MAJOR.MINOR.PATCH, before any gh call", () => {
+    const { result, calls } = run("1.2", false, true);
+    expect(result.status).toBe(1);
+    expect(calls).toEqual([]);
   });
 });

@@ -127,6 +127,11 @@ function unsupportedOptions(values: Record<string, unknown>, allowed: readonly s
 async function main(): Promise<number> {
   const { values, positionals } = parseArgs({ allowPositionals: true, options: OPTIONS });
   const command = positionals[0];
+  if (values.version && process.argv.length > 3) {
+    // -v after a command must not swallow it: the version flag is only valid on its own.
+    console.error("--version and -v must be the only argument; nothing was run.");
+    return 1;
+  }
   if (values.version) {
     const { readFactoryVersion } = await import("./harness/doctor.ts");
     const { HARNESS_DIR } = await import("./harness/rules.ts");

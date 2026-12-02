@@ -58,6 +58,13 @@ describe("factory --version", () => {
     expect(result.stderr).toBe("");
   }, 60_000);
 
+  it.each([["projects", "-v"], ["-v", "projects"], ["setup", "doctor", "--version"]])("%s after or before a command is refused, running nothing", (...args) => {
+    const result = cli(...args);
+    expect(result.status).toBe(1);
+    expect(result.stdout).toBe("");
+    expect(result.stderr).toBe("--version and -v must be the only argument; nothing was run.\n");
+  }, 60_000);
+
   it("lists the flag in the usage and leaves the usage of no command exit code alone", () => {
     const none = cli();
     expect(none.status).toBe(1);

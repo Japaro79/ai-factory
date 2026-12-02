@@ -42,8 +42,10 @@ A release is a tag `v<version>`, a GitHub release whose body is `release-notes/v
    `-- --dry-run` first to see the version and the notes without writing anything.
 2. It reads the Conventional Commits since the last `v*` tag (all history for the first release), skipping merge
    commits and counting the commits they brought. `feat` bumps minor, `fix` and a `revert` of an earlier release
-   bump patch, and a breaking change (`!` or a `BREAKING CHANGE:` footer) bumps major. While the major version is 0, a
-   breaking change bumps minor instead, so 1.0.0 is a deliberate step: `npm run release:prepare -- --version 1.0.0`.
+   bump patch, and a breaking change (`!` or a `BREAKING CHANGE:` line in the trailing footer block) bumps major, also
+   while the version is 0.x. A revert is paired with the commit it undoes by the sha in its body: both drop out, an even
+   chain of reverts restores the commit, and reverting a merge drops the commits it brought. To pick the version
+   yourself: `npm run release:prepare -- --version 1.0.0` (it must be higher than the current one).
    It refuses on a dirty tree, when nothing is releasable (only `docs`, `chore`, `test`...), or when
    `package.json` and the last tag disagree.
 3. It writes the version to `package.json` and `package-lock.json` (root fields only) and the notes to
@@ -55,9 +57,9 @@ A release is a tag `v<version>`, a GitHub release whose body is `release-notes/v
    has no tag yet it creates the tag on that commit and the GitHub release with the notes file; otherwise it does
    nothing. It needs no secret beyond the default `GITHUB_TOKEN`, and only that one job has `contents: write`.
 
-Only someone who can merge to `main` can cause a release. `workflow_dispatch` re-runs a release that failed half way
-(for example a missing notes file); GitHub only lets users with write access to the repository start it, it refuses to
-run from any branch but `main`, and it can only release what `main` already contains. An existing tag is never moved
+Only someone who can merge to `main` can cause a release. `workflow_dispatch` re-runs a release that failed half way. A version with no notes file is not released (the job ends with a notice).
+GitHub only lets users with write access to the repository start it, it skips every branch but `main`, and it can
+only release what `main` already contains. An existing tag is never moved
 or overwritten.
 
 ## Labels
