@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -96,7 +97,7 @@ describe("SqliteNotes.migrateLegacy", () => {
 
     expect(result.moved).toBe(2);
     expect(result.conflicts).toEqual([]);
-    expect(result.backup).toMatch(/notes\.db\.bak-\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d\.\d{3}Z$/);
+    expect(result.backup).toMatch(/notes\.db\.bak-\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d\.\d{3}Z-\d+$/);
     expect(await backups()).toHaveLength(1);
     expect(rowCount(result.backup!)).toBe(3);
     expect(rowCount(result.backup!, "shop")).toBe(2);
@@ -110,13 +111,136 @@ describe("SqliteNotes.migrateLegacy", () => {
   it("runs once: a second call changes nothing and takes no new backup", async () => {
     notes.save({ project: "shop", type: "decision", title: "Use Vitest", content: "ESM support" });
     notes.migrateLegacy("shop", ID, join(dir, "memory"));
-    // A note saved under the old name afterwards stays there: the mapping is recorded, the move is not repeated.
+
+    expect(notes.migrateLegacy("shop", ID, join(dir, "memory"))).toEqual({ moved: 0, conflicts: [] });
+    expect(await backups()).toHaveLength(1);
+    expect(notes.recent({ project: ID, limit: 10 }).map((n) => n.title)).toEqual(["Use Vitest"]);
+  });
+
+  it("leaves a note saved under the old name after the migration where it is, readable through the old name", async () => {
+    notes.save({ project: "shop", type: "decision", title: "Use Vitest", content: "ESM support" });
+    notes.migrateLegacy("shop", ID, join(dir, "memory"));
     notes.save({ project: "shop", type: "other", title: "Late note", content: "late" });
 
     expect(notes.migrateLegacy("shop", ID, join(dir, "memory"))).toEqual({ moved: 0, conflicts: [] });
     expect(await backups()).toHaveLength(1);
     expect(notes.recent({ project: "shop", limit: 10 }).map((n) => n.title)).toEqual(["Late note"]);
-    expect(notes.recent({ project: ID, limit: 10 }).map((n) => n.title)).toEqual(["Use Vitest"]);
+    expect(notes.readableProjects("shop")).toEqual([ID, "shop"]);
+    expect(notes.recent({ project: notes.readableProjects("shop"), limit: 10 }).map((n) => n.title).sort()).toEqual(["Late note", "Use Vitest"]);
+    expect(notes.search({ query: "late", project: notes.readableProjects("shop"), limit: 10 }).map((n) => n.title)).toEqual(["Late note"]);
+    expect(notes.list(notes.readableProjects("shop"))).toHaveLength(2);
+    expect(notes.readableProjects("blog")).toEqual(["blog"]);
+    expect(notes.readableProjects(ID)).toEqual([ID]);
+  });
+
+  type Exec = { exec: (sql: string) => void };
+  /** Runs `action` right before the write transaction this store opens (the window another process can hit). */
+  const beforeTransaction = (action: () => void, once = true) => {
+    const db = (notes as unknown as { db: Exec }).db;
+    const exec = db.exec.bind(db);
+    let armed = true;
+    db.exec = (sql: string) => {
+      if (armed && sql === "BEGIN IMMEDIATE") {
+        armed = !once;
+        action();
+      }
+      exec(sql);
+    };
+  };
+
+  it("takes a backup when another session saves the first old-name note between the count and the transaction", async () => {
+    const other = new SqliteNotes(join(dir, "memory", "notes.db"));
+    try {
+      beforeTransaction(() => other.save({ project: "shop", type: "other", title: "Raced", content: "arrived mid-migration" }));
+      const result = notes.migrateLegacy("shop", ID, join(dir, "memory"));
+      expect(result.moved).toBe(1);
+      expect(result.backup).toBeDefined();
+      expect(rowCount(result.backup!, "shop")).toBe(1);
+      expect(await backups()).toHaveLength(1);
+      expect(notes.recent({ project: ID, limit: 10 }).map((n) => n.title)).toEqual(["Raced"]);
+    } finally {
+      other.close();
+    }
+  });
+
+  it("retakes the backup when another session saves after it was taken, and keeps only the final one", async () => {
+    notes.save({ project: "shop", type: "decision", title: "First", content: "before the backup" });
+    const other = new SqliteNotes(join(dir, "memory", "notes.db"));
+    try {
+      beforeTransaction(() => other.save({ project: "shop", type: "other", title: "Second", content: "after the backup" }));
+      const result = notes.migrateLegacy("shop", ID, join(dir, "memory"));
+      expect(result.moved).toBe(2);
+      expect(rowCount(result.backup!, "shop")).toBe(2);
+      expect(await backups()).toHaveLength(1);
+      expect(notes.recent({ project: "shop", limit: 10 })).toEqual([]);
+    } finally {
+      other.close();
+    }
+  });
+
+  it("leaves no extra backup when another process finishes the migration first", async () => {
+    notes.save({ project: "shop", type: "decision", title: "Use Vitest", content: "ESM support" });
+    const other = new SqliteNotes(join(dir, "memory", "notes.db"));
+    try {
+      beforeTransaction(() => other.migrateLegacy("shop", ID, join(dir, "memory")));
+      expect(notes.migrateLegacy("shop", ID, join(dir, "memory"))).toEqual({ moved: 0, conflicts: [] });
+      expect(await backups()).toHaveLength(1);
+      expect(notes.recent({ project: ID, limit: 10 })).toHaveLength(1);
+    } finally {
+      other.close();
+    }
+  });
+
+  it("gives up with an error, moving nothing and keeping no backup, when the old name keeps getting notes", async () => {
+    notes.save({ project: "shop", type: "decision", title: "Use Vitest", content: "ESM support" });
+    const other = new SqliteNotes(join(dir, "memory", "notes.db"));
+    try {
+      beforeTransaction(() => other.save({ project: "shop", type: "other", title: "Noise", content: "always writing" }), false);
+      expect(() => notes.migrateLegacy("shop", ID, join(dir, "memory"))).toThrow(/kept changing/);
+      expect(notes.recent({ project: "shop", limit: 10 }).length).toBeGreaterThan(0);
+      expect(notes.resolveProject("shop")).toBe("shop");
+      expect(await backups()).toEqual([]);
+    } finally {
+      other.close();
+    }
+  });
+
+  it("is not stopped by another session checkpointing the WAL, and writes to unrelated projects do not matter", async () => {
+    notes.save({ project: "shop", type: "decision", title: "Use Vitest", content: "ESM support" });
+    const other = new SqliteNotes(join(dir, "memory", "notes.db"));
+    try {
+      beforeTransaction(() => {
+        other.save({ project: "blog", type: "other", title: "Unrelated", content: "another project" });
+        (other as unknown as { db: { exec: (sql: string) => void } }).db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+      }, false);
+      const result = notes.migrateLegacy("shop", ID, join(dir, "memory"));
+      expect(result.moved).toBe(1);
+      expect(rowCount(result.backup!, "shop")).toBe(1);
+      expect(await backups()).toHaveLength(1);
+    } finally {
+      other.close();
+    }
+  });
+
+  it("keeps the backup of a committed move even when another session writes right after the commit", () => {
+    notes.save({ project: "shop", type: "decision", title: "Use Vitest", content: "ESM support" });
+    const other = new SqliteNotes(join(dir, "memory", "notes.db"));
+    try {
+      const db = (notes as unknown as { db: { exec: (sql: string) => void } }).db;
+      const exec = db.exec.bind(db);
+      db.exec = (sql: string) => {
+        exec(sql);
+        if (sql === "COMMIT") {
+          other.save({ project: "shop", type: "other", title: "After commit", content: "x" });
+          other.migrateLegacy("shop", ID, join(dir, "memory"));
+        }
+      };
+      const result = notes.migrateLegacy("shop", ID, join(dir, "memory"));
+      expect(result.moved).toBe(1);
+      expect(existsSync(result.backup!)).toBe(true);
+    } finally {
+      other.close();
+    }
   });
 
   it("does nothing when the id is the folder name itself", async () => {

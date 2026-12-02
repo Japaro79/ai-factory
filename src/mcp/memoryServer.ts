@@ -100,7 +100,7 @@ const failure = (body: string) => ({ ...reply(body), isError: true });
 function migrationNotice(legacy: string, id: string, result: MigrationResult): string[] {
   if (result.moved === 0) return [];
   return [
-    `Migrated ${result.moved} note(s) from "${legacy}" to "${id}" (backup: ${result.backup})`,
+    `Migrated ${result.moved} note(s) from "${legacy}" to "${id}"${result.backup === undefined ? "" : ` (backup: ${result.backup})`}`,
     ...result.conflicts.map((c) => `- topic "${c.topic}": kept #${c.kept}, the older #${c.renamed} is now "${c.renamedTo}".`),
     `Notes saved under "${legacy}" by any repository in a folder of that name came along; check them with memory_search.`,
   ];
@@ -113,7 +113,13 @@ function currentProject(notes: SqliteNotes, options: MemoryServerOptions): { pro
   try {
     return { project: id, notice: migrationNotice(legacy, id, notes.migrateLegacy(legacy, id)) };
   } catch (error) {
-    // Nothing moved (the move is one transaction): keep the old name so no note is split, and retry in the next process.
+    // Nothing moved (the move is one transaction). When another process already recorded the move, use the new id;
+    // otherwise keep the old name so no note is split, and retry in the next process.
+    try {
+      if (notes.resolveProject(legacy) === id) return { project: id, notice: [] };
+    } catch {
+      // the store cannot even be read: fall through to the old name
+    }
     const reason = error instanceof Error ? error.message : String(error);
     return { project: legacy, notice: [`Could not migrate the notes of "${legacy}" to "${id}" (${reason}); using "${legacy}" for now.`] };
   }
@@ -124,6 +130,12 @@ function registerNoteTools(server: McpServer, notes: SqliteNotes, currentProject
   let pendingNotice = notice;
   /** An explicit project goes through the migrations, so an old folder-style name still finds its moved notes. */
   const pick = (project: string | undefined) => (project === undefined ? currentProject : notes.resolveProject(project));
+  /**
+   * What a read covers: this session's project, or an explicit one resolved the way saves resolve it. An old folder
+   * name also covers the notes still stored under it (saved by an older build after the migration).
+   */
+  const scopeOf = (project: string | undefined): string[] => (project === undefined ? [currentProject] : notes.readableProjects(project));
+  const scopeNote = (scope: string[]) => (scope.length > 1 ? [`Includes notes still stored under the old name "${scope[1]}".`] : []);
   server.registerTool(
     "memory_save",
     {
@@ -163,12 +175,12 @@ function registerNoteTools(server: McpServer, notes: SqliteNotes, currentProject
       },
     },
     async ({ query, project, all_projects, limit }) => {
-      const scope = all_projects ? undefined : pick(project);
+      const scope = all_projects ? undefined : scopeOf(project);
       const found = notes.search({ query, project: scope, limit: limit ?? 5 });
-      const where = scope !== undefined ? `in project "${scope}"` : `in any project (current project "${currentProject}")`;
+      const where = scope !== undefined ? `in project "${scope[0]}"` : `in any project (current project "${currentProject}")`;
       if (!found.length) return reply(`No notes found for "${clipLessonField(query, 100)}" ${where}.`);
-      const heading = scope !== undefined ? `Project "${scope}".` : `All projects (current project "${currentProject}").`;
-      return reply(fenceNotes([heading, ...found.map((n) => noteLine(n, 300))]).join("\n"));
+      const heading = scope !== undefined ? `Project "${scope[0]}".` : `All projects (current project "${currentProject}").`;
+      return reply(fenceNotes([heading, ...(scope ? scopeNote(scope) : []), ...found.map((n) => noteLine(n, 300))]).join("\n"));
     },
   );
 
@@ -185,15 +197,17 @@ function registerNoteTools(server: McpServer, notes: SqliteNotes, currentProject
       },
     },
     async ({ project, limit }) => {
-      const target = pick(project);
+      const scope = scopeOf(project);
+      const target = scope[0];
       // This process's migration is reported once, before the notes and outside their data fence.
       const migration = pendingNotice;
       pendingNotice = [];
-      const session = notes.latestSession(target);
-      const recent = notes.recent({ project: target, limit: limit ?? 8 });
+      const session = notes.latestSession(scope);
+      const recent = notes.recent({ project: scope, limit: limit ?? 8 });
       if (!session && !recent.length) return reply([...migration, `Project "${target}" has no notes yet.`].join("\n"));
       const lines = [
         `Project "${target}".`,
+        ...scopeNote(scope),
         session ? `Last session summary (#${session.id}, ${day(session.updatedAt)}):\n${clipNoteBody(session.content, 2000)}` : "No session summary yet.",
         ...(recent.length ? ["Recent notes:", ...recent.map((n) => noteLine(n, 200))] : []),
       ];

@@ -256,6 +256,103 @@ describe("ai-factory-memory project id", () => {
     expect(text(await (await connect({ cwd })).callTool({ name: "memory_context", arguments: {} }))).not.toMatch(/Migrated/);
   });
 
+  it("keeps the old name and says so when the migration throws", async () => {
+    notes.save({ project: "my-shop", type: "decision", title: "Old clone decision", content: "still reachable" });
+    notes.migrateLegacy = () => {
+      throw new Error("database is locked");
+    };
+    const client = await connect({ cwd: await repo("My-Shop", "git@github.com:acme/shop.git") });
+    const context = text(await client.callTool({ name: "memory_context", arguments: {} }));
+    expect(context).toContain(`Could not migrate the notes of "my-shop" to "${ID}" (database is locked); using "my-shop" for now.`);
+    expect(context).toContain('Project "my-shop".');
+    expect(context).toContain("Old clone decision");
+    expect(text(await client.callTool({ name: "memory_save", arguments: { title: "Saved meanwhile", content: "stays with the old name", type: "other" } }))).toContain(
+      'in project "my-shop"',
+    );
+  });
+
+  it("uses the new id when the migration throws after another process finished it", async () => {
+    notes.save({ project: "my-shop", type: "decision", title: "Old clone decision", content: "moved by the other" });
+    notes.migrateLegacy("my-shop", ID);
+    notes.migrateLegacy = () => {
+      throw new Error("database is locked");
+    };
+    const client = await connect({ cwd: await repo("My-Shop", "git@github.com:acme/shop.git") });
+    const context = text(await client.callTool({ name: "memory_context", arguments: {} }));
+    expect(context).not.toMatch(/Could not migrate/);
+    expect(context).toContain(`Project "${ID}".`);
+    expect(context).toContain("Old clone decision");
+  });
+
+  it("finds notes an older build saved under the old name when that name is given, without moving them", async () => {
+    notes.save({ project: "shop", type: "decision", title: "Old clone decision", content: "first" });
+    const cwd = await repo("x/shop", "git@github.com:acme/shop.git");
+    await connect({ cwd });
+    notes.save({ project: "shop", type: "other", title: "Late note", content: "saved by the previous build" });
+
+    const later = await connect({ cwd });
+    expect(text(await later.callTool({ name: "memory_context", arguments: {} }))).not.toContain("Late note");
+    const found = text(await later.callTool({ name: "memory_search", arguments: { query: "previous build", project: "shop" } }));
+    expect(found).toContain("Late note");
+    expect(found).toContain('old name "shop"');
+    const context = text(await later.callTool({ name: "memory_context", arguments: { project: "shop" } }));
+    expect(context).toContain(`Project "${ID}".`);
+    expect(context).toContain("Late note");
+    expect(context).toContain("Old clone decision");
+    // Writes never go to the old name, and the late row is still where it was.
+    expect(text(await later.callTool({ name: "memory_save", arguments: { title: "Named save", content: "to the id", type: "other", project: "shop" } }))).toContain(
+      `in project "${ID}"`,
+    );
+    expect(notes.list("shop").map((n) => n.title)).toEqual(["Late note"]);
+  });
+
+  it("keeps a session whose own id is the shared folder name on exactly its own notes", async () => {
+    const withRemote = await repo("x/shop", "git@github.com:acme/shop.git");
+    notes.save({ project: "shop", type: "decision", title: "Old clone decision", content: "first" });
+    await connect({ cwd: withRemote });
+    const noRemote = await connect({ cwd: await repo("y/shop") });
+    await noRemote.callTool({ name: "memory_save", arguments: { title: "Y own note", content: "belongs to y", type: "other" } });
+    await connect({ cwd: withRemote });
+
+    const context = text(await noRemote.callTool({ name: "memory_context", arguments: {} }));
+    expect(context).toContain('Project "shop".');
+    expect(context).toContain("Y own note");
+    expect(context).not.toContain("Old clone decision");
+    expect(notes.list("shop").map((n) => n.title)).toEqual(["Y own note"]);
+  });
+
+  it("reads with the same explicit project a save resolves, even when it is the session's own id", async () => {
+    notes.save({ project: "shop", type: "decision", title: "Old clone decision", content: "first" });
+    await connect({ cwd: await repo("x/shop", "git@github.com:acme/shop.git") });
+    const noRemote = await connect({ cwd: await repo("y/shop") });
+    // Saves with an explicit project keep resolving through the migration record.
+    expect(text(await noRemote.callTool({ name: "memory_save", arguments: { title: "Explicit save", content: "stored under the id", type: "other", project: "shop" } }))).toContain(
+      `in project "${ID}"`,
+    );
+    const found = text(await noRemote.callTool({ name: "memory_search", arguments: { query: "stored under", project: "shop" } }));
+    expect(found).toContain("Explicit save");
+    const context = text(await noRemote.callTool({ name: "memory_context", arguments: { project: "shop" } }));
+    expect(context).toContain("Explicit save");
+    expect(context).toContain("Old clone decision");
+    expect(notes.list("shop")).toEqual([]);
+  });
+
+  it("keeps no-argument and unrelated explicit reads on their own scope after the fix", async () => {
+    notes.save({ project: "shop", type: "decision", title: "Old clone decision", content: "first" });
+    notes.save({ project: "other", type: "decision", title: "Other note", content: "first other" });
+    await connect({ cwd: await repo("x/shop", "git@github.com:acme/shop.git") });
+    const y = await connect({ cwd: await repo("y/shop") });
+    await y.callTool({ name: "memory_save", arguments: { title: "Y own note", content: "first y", type: "other" } });
+    const own = text(await y.callTool({ name: "memory_search", arguments: { query: "first" } }));
+    expect(own).toContain('Project "shop".');
+    expect(own).not.toContain("Old clone decision");
+    const other = text(await y.callTool({ name: "memory_search", arguments: { query: "first", project: "other" } }));
+    expect(other).toContain('Project "other".');
+    expect(other).toContain("Other note");
+    expect(other).not.toContain("Y own note");
+    expect(notes.list("shop").map((n) => n.title)).toEqual(["Y own note"]);
+  });
+
   it("reports topic conflicts in the migration line", async () => {
     notes.save({ project: "my-shop", type: "config", title: "Old CI", content: "node 20", topic: "ci/node" });
     await new Promise((r) => setTimeout(r, 5));

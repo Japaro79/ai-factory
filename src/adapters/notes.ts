@@ -1,10 +1,13 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, rmSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { FACTORY_HOME } from "./projectRegistry.ts";
 
 import type { NewNote, Note, NoteType } from "../domain/note.ts";
+
+/** Times the migration retakes its backup when another session wrote in between, before it gives up. */
+const MIGRATION_ATTEMPTS = 5;
 
 /** Per-project memory of every agent session: decisions, fixes, discoveries and session summaries. */
 export const DEFAULT_NOTES_FILE = join(FACTORY_HOME, "memory", "notes.db");
@@ -72,6 +75,12 @@ function ftsQuery(text: string): string | undefined {
   const unique = [...new Set(words)].slice(0, 20);
   return unique.length ? unique.map((w) => `"${w}"`).join(" OR ") : undefined;
 }
+
+const placeholders = (project: string | string[]) =>
+  [project]
+    .flat()
+    .map(() => "?")
+    .join(", ");
 
 /**
  * SQLite store (built-in node:sqlite) shared by every session on the machine: WAL lets several MCP server processes
@@ -148,11 +157,11 @@ export class SqliteNotes {
   }
 
   /** Every note in id order, or one project's; for export. */
-  list(project?: string): Note[] {
+  list(project?: string | string[]): Note[] {
     const rows = (
       project === undefined
         ? this.db.prepare("SELECT * FROM notes ORDER BY id").all()
-        : this.db.prepare("SELECT * FROM notes WHERE project = ? ORDER BY id").all(project)
+        : this.db.prepare(`SELECT * FROM notes WHERE project IN (${placeholders(project)}) ORDER BY id`).all(...[project].flat())
     ) as unknown as Row[];
     return rows.map(toNote);
   }
@@ -251,32 +260,32 @@ export class SqliteNotes {
   }
 
   /** Best matches first; every project when no project is given. */
-  search(query: { query: string; project?: string; limit: number }): Note[] {
+  search(query: { query: string; project?: string | string[]; limit: number }): Note[] {
     const match = ftsQuery(query.query);
     if (!match) return [];
     const byProject = query.project !== undefined;
     const rows = this.db
       .prepare(
         `SELECT n.* FROM notes_fts f JOIN notes n ON n.id = f.rowid
-         WHERE notes_fts MATCH ? ${byProject ? "AND n.project = ?" : ""}
+         WHERE notes_fts MATCH ? ${byProject ? `AND n.project IN (${placeholders(query.project!)})` : ""}
          ORDER BY bm25(notes_fts), n.updated_at DESC LIMIT ?`,
       )
-      .all(...(byProject ? [match, query.project!, query.limit] : [match, query.limit])) as unknown as Row[];
+      .all(...(byProject ? [match, ...[query.project!].flat(), query.limit] : [match, query.limit])) as unknown as Row[];
     return rows.map(toNote);
   }
 
   /** Most recently changed notes of a project, session summaries left out. */
-  recent(query: { project: string; limit: number }): Note[] {
+  recent(query: { project: string | string[]; limit: number }): Note[] {
     const rows = this.db
-      .prepare("SELECT * FROM notes WHERE project = ? AND type <> 'session' ORDER BY updated_at DESC, id DESC LIMIT ?")
-      .all(query.project, query.limit) as unknown as Row[];
+      .prepare(`SELECT * FROM notes WHERE project IN (${placeholders(query.project)}) AND type <> 'session' ORDER BY updated_at DESC, id DESC LIMIT ?`)
+      .all(...[query.project].flat(), query.limit) as unknown as Row[];
     return rows.map(toNote);
   }
 
-  latestSession(project: string): Note | undefined {
+  latestSession(project: string | string[]): Note | undefined {
     const row = this.db
-      .prepare("SELECT * FROM notes WHERE project = ? AND type = 'session' ORDER BY updated_at DESC, id DESC LIMIT 1")
-      .get(project) as Row | undefined;
+      .prepare(`SELECT * FROM notes WHERE project IN (${placeholders(project)}) AND type = 'session' ORDER BY updated_at DESC, id DESC LIMIT 1`)
+      .get(...[project].flat()) as Row | undefined;
     return row ? toNote(row) : undefined;
   }
 
@@ -287,46 +296,90 @@ export class SqliteNotes {
   }
 
   /**
-   * Moves the notes stored under an old folder-style name to the project's id, once per old name. Before it changes a
-   * row it writes a full backup next to the store (`notes.db.bak-<ISO time with ":" as "-">`); the move, the topic
-   * conflicts and the record that makes it run once share one transaction. When both names hold a note with the same
-   * topic, the newer one keeps the topic and the older one is kept with `#migrated` appended.
+   * Moves the notes stored under an old folder-style name to the project's id, once per old name. Notes saved under the
+   * old name afterwards stay there: rows carry no origin, so they could belong to another repository whose id is that
+   * name (see `readableProjects`). Before it changes a row it writes a full backup next to the store
+   * (`notes.db.bak-<ISO time with ":" as "-">-<pid>`); the move, the topic conflicts and the record share one
+   * transaction. Inside it, the rows of both names must be identical to the ones in the backup, otherwise another
+   * session wrote meanwhile: the backup is deleted and retaken (a bounded number of times). An unused backup never stays.
+   * When both names hold a note with the same topic, the newer one keeps the topic and the older one is kept with
+   * `#migrated` appended.
    */
   migrateLegacy(legacy: string, id: string, backupDir: string = dirname(this.file)): MigrationResult {
     const nothing: MigrationResult = { moved: 0, conflicts: [] };
-    if (legacy === id || this.isMigrated(legacy)) return nothing;
-    const pending = this.db.prepare("SELECT COUNT(*) AS n FROM notes WHERE project = ?").get(legacy) as { n: number };
-    let backup: string | undefined;
-    if (Number(pending.n) > 0) {
-      // VACUUM INTO, not a file copy: SQLite writes a consistent snapshot that already includes the WAL, even while
-      // another session writes, so there is no torn copy and no -wal/-shm pair to copy along. VACUUM cannot run inside
-      // a transaction, so the backup comes first and the transaction below checks again that nobody migrated meanwhile.
-      this.db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
-      mkdirSync(backupDir, { recursive: true });
-      backup = join(backupDir, `${basename(this.file)}.bak-${new Date().toISOString().replaceAll(":", "-")}`);
-      this.db.prepare("VACUUM INTO ?").run(backup);
-    }
-    this.db.exec("BEGIN IMMEDIATE");
-    try {
-      if (this.isMigrated(legacy)) {
-        this.db.exec("ROLLBACK");
-        return nothing;
+    if (legacy === id || this.recordedProject(legacy) !== undefined) return nothing;
+    for (let attempt = 0; attempt < MIGRATION_ATTEMPTS; attempt++) {
+      const pending = this.db.prepare("SELECT COUNT(*) AS n FROM notes WHERE project = ?").get(legacy) as { n: number };
+      let backup: string | undefined;
+      if (Number(pending.n) > 0) {
+        // VACUUM INTO, not a file copy: SQLite writes a consistent snapshot that already includes the WAL, even while
+        // another session writes, so there is no torn copy and no -wal/-shm pair to copy along. VACUUM cannot run
+        // inside a transaction, so the transaction below proves the backup still holds every row it will touch.
+        mkdirSync(backupDir, { recursive: true });
+        backup = join(backupDir, `${basename(this.file)}.bak-${new Date().toISOString().replaceAll(":", "-")}-${process.pid}`);
+        this.db.prepare("VACUUM INTO ?").run(backup);
       }
-      const conflicts = this.resolveTopicConflicts(legacy, id);
-      const moved = Number(this.db.prepare("UPDATE notes SET project = ? WHERE project = ?").run(id, legacy).changes);
-      this.db
-        .prepare("INSERT INTO migrations (legacy, project, moved, backup, at) VALUES (?, ?, ?, ?, ?)")
-        .run(legacy, id, moved, backup ?? null, new Date().toISOString());
-      this.db.exec("COMMIT");
-      return moved > 0 ? { moved, backup, conflicts } : { moved, conflicts };
-    } catch (error) {
-      this.db.exec("ROLLBACK");
-      throw error;
+      let keep = false;
+      try {
+        this.db.exec("BEGIN IMMEDIATE");
+        try {
+          if (this.recordedProject(legacy) !== undefined) {
+            this.db.exec("ROLLBACK");
+            return nothing;
+          }
+          const count = Number((this.db.prepare("SELECT COUNT(*) AS n FROM notes WHERE project = ?").get(legacy) as { n: number }).n);
+          if (count > 0 && (backup === undefined || !this.backupHolds(backup, legacy, id))) {
+            this.db.exec("ROLLBACK"); // rows appeared or changed after the backup: take a new one
+            continue;
+          }
+          const conflicts = this.resolveTopicConflicts(legacy, id);
+          const moved = Number(this.db.prepare("UPDATE notes SET project = ? WHERE project = ?").run(id, legacy).changes);
+          this.db
+            .prepare("INSERT INTO migrations (legacy, project, moved, backup, at) VALUES (?, ?, ?, ?, ?)")
+            .run(legacy, id, moved, moved > 0 ? (backup ?? null) : null, new Date().toISOString());
+          this.db.exec("COMMIT");
+          keep = moved > 0;
+          return moved > 0 ? { moved, backup, conflicts } : { moved, conflicts };
+        } catch (error) {
+          try {
+            this.db.exec("ROLLBACK");
+          } catch {
+            // the transaction already ended: keep the original error
+          }
+          throw error;
+        }
+      } finally {
+        if (backup !== undefined && !keep) {
+          try {
+            rmSync(backup, { force: true });
+          } catch {
+            // a leftover backup is harmless; never hide the result or the real error
+          }
+        }
+      }
+    }
+    throw new Error("the store kept changing while the backup was taken");
+  }
+
+  /** Whether the backup holds exactly the rows of both names that are in the store now (call inside the write lock). */
+  private backupHolds(backup: string, legacy: string, id: string): boolean {
+    const sql = "SELECT id, project, type, title, content, topic, created_at, updated_at FROM notes WHERE project IN (?, ?) ORDER BY id";
+    const copy = new DatabaseSync(backup, { readOnly: true });
+    try {
+      return JSON.stringify(copy.prepare(sql).all(legacy, id)) === JSON.stringify(this.db.prepare(sql).all(legacy, id));
+    } finally {
+      copy.close();
     }
   }
 
-  private isMigrated(legacy: string): boolean {
-    return this.db.prepare("SELECT 1 FROM migrations WHERE legacy = ?").get(legacy) !== undefined;
+  /** The names whose notes a read of `name` should cover: its id plus, once migrated, notes still stored under the old name. */
+  readableProjects(name: string): string[] {
+    const id = this.resolveProject(name);
+    return id === name ? [name] : [id, name];
+  }
+
+  private recordedProject(legacy: string): string | undefined {
+    return (this.db.prepare("SELECT project FROM migrations WHERE legacy = ?").get(legacy) as { project: string } | undefined)?.project;
   }
 
   /** Inside the migration transaction: frees every topic both names use, so the move keeps topics unique per project. */
