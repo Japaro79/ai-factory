@@ -34,13 +34,13 @@ describe("the AI provider per role", () => {
 
   it("accepts codex on the reviewers and the lesson writer, with the model optional", async () => {
     const config = await load((raw) => {
-      raw.reviewers.security = { provider: "codex" };
-      raw.reviewers.code = { provider: "codex", model: "gpt-5.5" };
-      raw.memory = { lessonWriter: { provider: "codex" } };
+      raw.reviewers.security = { provider: "codex", allowUnconfinedReads: true };
+      raw.reviewers.code = { provider: "codex", model: "gpt-5.5", allowUnconfinedReads: true };
+      raw.memory = { lessonWriter: { provider: "codex", allowUnconfinedReads: true } };
     });
-    expect(config.reviewers.security).toMatchObject({ provider: "codex" });
+    expect(config.reviewers.security).toMatchObject({ provider: "codex", allowUnconfinedReads: true });
     expect(config.reviewers.security.model).toBeUndefined();
-    expect(config.reviewers.code).toMatchObject({ provider: "codex", model: "gpt-5.5" });
+    expect(config.reviewers.code).toMatchObject({ provider: "codex", model: "gpt-5.5", allowUnconfinedReads: true });
     expect(providerOf(config.reviewers.ux)).toBe("claude");
     expect(config.memory.lessonWriter.provider).toBe("codex");
   });
@@ -60,4 +60,53 @@ describe("the AI provider per role", () => {
       );
     });
   }
+
+  it("refuses maxTurns on a codex role, which has no turn limit, naming the role", async () => {
+    const reviewer = await load((raw) => {
+      raw.reviewers.ux = { provider: "codex", maxTurns: 20, allowUnconfinedReads: true };
+    }).catch((e: unknown) => e);
+    expect((reviewer as Error).message).toBe("codex has no maxTurns setting; remove maxTurns from reviewers.ux");
+    const writer = await load((raw) => {
+      raw.memory = { lessonWriter: { provider: "codex", maxTurns: 4, allowUnconfinedReads: true } };
+    }).catch((e: unknown) => e);
+    expect((writer as Error).message).toBe("codex has no maxTurns setting; remove maxTurns from memory.lessonWriter");
+  });
+
+  it("keeps effort on a codex role, and maxTurns on a claude one", async () => {
+    const config = await load((raw) => {
+      raw.reviewers.security = { provider: "codex", effort: "xhigh", allowUnconfinedReads: true };
+    });
+    expect(config.reviewers.security).toMatchObject({ provider: "codex", effort: "xhigh", allowUnconfinedReads: true });
+    expect(config.reviewers.ux).toMatchObject({ maxTurns: 20 });
+  });
+
+  it("refuses a codex role without allowUnconfinedReads, naming the role, the reason and the setting", async () => {
+    for (const [role, set] of [
+      ["reviewers.security", (raw: any) => (raw.reviewers.security = { provider: "codex" })],
+      ["reviewers.code", (raw: any) => (raw.reviewers.code = { provider: "codex", allowUnconfinedReads: false })],
+      ["memory.lessonWriter", (raw: any) => (raw.memory = { lessonWriter: { provider: "codex" } })],
+    ] as const) {
+      const error = await load(set).catch((e: unknown) => e);
+      expect((error as Error).message).toBe(
+        `${role} runs on codex, which can read any file of your user (its sandbox limits only writes, not reads); set "allowUnconfinedReads": true on ${role} to accept that, or use provider "claude"`,
+      );
+    }
+  });
+
+  it("does not ask a disabled lesson writer to opt in", async () => {
+    const config = await load((raw) => {
+      raw.memory = { enabled: false, lessonWriter: { provider: "codex" } };
+    });
+    expect(config.memory.enabled).toBe(false);
+  });
+
+  it("refuses allowUnconfinedReads on a claude role instead of leaking it there", async () => {
+    for (const [role, set] of [
+      ["reviewers.ux", (raw: any) => (raw.reviewers.ux.allowUnconfinedReads = true)],
+      ["builder", (raw: any) => (raw.builder.allowUnconfinedReads = true)],
+    ] as const) {
+      const error = await load(set).catch((e: unknown) => e);
+      expect((error as Error).message).toBe(`allowUnconfinedReads is supported on codex roles only; remove it from ${role}`);
+    }
+  });
 });

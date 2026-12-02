@@ -22,12 +22,17 @@ const claudeSettings = z.object({
   maxTurns: z.number().int().positive(),
 });
 
-/** Codex picks its own default model when none is set; effort and maxTurns are accepted and not used by codex exec. */
+/**
+ * Codex picks its own default model when none is set. `effort` is passed as its reasoning effort. `codex exec` has no
+ * turn limit, so `maxTurns` is refused (loadConfig names the role) instead of being accepted and ignored.
+ */
 const codexSettings = z.object({
   provider: z.literal("codex"),
   model: z.string().optional(),
   effort: effort.optional(),
-  maxTurns: z.number().int().positive().optional(),
+  maxTurns: z.never().optional(),
+  /** Codex's sandbox limits writes only; the role runs only when this is set, accepting that it can read any file. */
+  allowUnconfinedReads: z.boolean().optional(),
 });
 
 /** Settings of a read-only role (a reviewer, the lesson writer), which may run on either provider. */
@@ -92,6 +97,8 @@ export async function loadConfig(path: string): Promise<FactoryConfig> {
   const absolute = resolve(path);
   const raw = JSON.parse(await readFile(absolute, "utf8"));
   refuseCodexWriters(raw);
+  refuseCodexMaxTurns(raw);
+  refuseUnconfinedReads(raw);
   const config = configSchema.parse(raw);
   if (!isAbsolute(config.target.repoPath)) {
     config.target.repoPath = resolve(absolute, "..", config.target.repoPath);
@@ -107,7 +114,56 @@ export async function loadConfig(path: string): Promise<FactoryConfig> {
 function refuseCodexWriters(raw: unknown): void {
   for (const role of ["builder", "specWriter"] as const) {
     const provider = (raw as Record<string, { provider?: unknown } | undefined> | null)?.[role]?.provider;
+    // A plain Error, not ProviderSettingsRefused: `poll` stops here as it always did, instead of skipping the project.
     if (provider === "codex") throw new Error(writerOnlyClaude(role));
+  }
+}
+
+/** Refuses `maxTurns` on a role that runs on codex, which has no such limit, naming the role and the fix. */
+function refuseCodexMaxTurns(raw: unknown): void {
+  const root = raw as { reviewers?: Record<string, unknown>; memory?: { lessonWriter?: unknown } } | null;
+  const roles: [string, unknown][] = [
+    ...Object.entries(root?.reviewers ?? {}).map(([lens, settings]): [string, unknown] => [`reviewers.${lens}`, settings]),
+    ["memory.lessonWriter", root?.memory?.lessonWriter],
+  ];
+  for (const [role, settings] of roles) {
+    const s = settings as { provider?: unknown; maxTurns?: unknown } | null | undefined;
+    if (s?.provider === "codex" && s.maxTurns !== undefined) throw new ProviderSettingsRefused(`codex has no maxTurns setting; remove maxTurns from ${role}`);
+  }
+}
+
+/** A refused provider setting (maxTurns on codex, no unconfined-reads opt-in, ...); `poll` skips the project that raises it. Codex on a writing role is a plain Error that stops `poll`. */
+export class ProviderSettingsRefused extends Error {}
+
+/**
+ * A codex role runs only with `"allowUnconfinedReads": true` on its own settings: codex can read any file of the user
+ * (its sandbox limits writes only) and the factory's `readOnlyPaths` do not apply to it. The setting is refused on any
+ * other role, so it never reaches the Claude ones.
+ */
+function refuseUnconfinedReads(raw: unknown): void {
+  const root = raw as {
+    builder?: unknown;
+    specWriter?: unknown;
+    reviewers?: Record<string, unknown>;
+    memory?: { enabled?: unknown; lessonWriter?: unknown };
+  } | null;
+  const roles: [string, unknown][] = [
+    ["builder", root?.builder],
+    ["specWriter", root?.specWriter],
+    ...Object.entries(root?.reviewers ?? {}).map(([lens, settings]): [string, unknown] => [`reviewers.${lens}`, settings]),
+    ...(root?.memory?.enabled === false ? [] : ([["memory.lessonWriter", root?.memory?.lessonWriter]] as [string, unknown][])),
+  ];
+  for (const [role, settings] of roles) {
+    const s = settings as { provider?: unknown; allowUnconfinedReads?: unknown } | null | undefined;
+    if (s?.provider === "codex") {
+      if (s.allowUnconfinedReads !== true) {
+        throw new ProviderSettingsRefused(
+          `${role} runs on codex, which can read any file of your user (its sandbox limits only writes, not reads); set "allowUnconfinedReads": true on ${role} to accept that, or use provider "claude"`,
+        );
+      }
+    } else if (s !== null && typeof s === "object" && "allowUnconfinedReads" in s) {
+      throw new ProviderSettingsRefused(`allowUnconfinedReads is supported on codex roles only; remove it from ${role}`);
+    }
   }
 }
 

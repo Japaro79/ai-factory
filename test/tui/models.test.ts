@@ -141,8 +141,8 @@ describe("tui models state", () => {
 
   it("shows the AI per factory role of each registered project, Claude by default, from its config", async () => {
     const example = JSON.parse(await readFile("examples/project.json", "utf8"));
-    example.reviewers.security = { provider: "codex" };
-    example.reviewers.code = { provider: "codex", model: "gpt-5.5" };
+    example.reviewers.security = { provider: "codex", allowUnconfinedReads: true };
+    example.reviewers.code = { provider: "codex", model: "gpt-5.5", allowUnconfinedReads: true };
     const repo = join(root, "repo");
     await mkdir(join(repo, ".factory"), { recursive: true });
     const configPath = join(repo, ".factory", "project.json");

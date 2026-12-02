@@ -268,12 +268,12 @@ for interactive use never changes what the factory runs; set a `model` here only
 
 ```json
 "reviewers": {
-  "security": { "provider": "codex" },
+  "security": { "provider": "codex", "allowUnconfinedReads": true },
   "ux": { "model": "claude-sonnet-5-5", "effort": "medium", "maxTurns": 20 },
   "ui": { "model": "claude-sonnet-5-5", "effort": "medium", "maxTurns": 20 },
-  "code": { "provider": "codex" }
+  "code": { "provider": "codex", "allowUnconfinedReads": true }
 },
-"memory": { "lessonWriter": { "provider": "codex" } }
+"memory": { "lessonWriter": { "provider": "codex", "allowUnconfinedReads": true } }
 ```
 
 Why: a reviewer built on the same model as the builder shares its blind spots and tends to miss what the builder
@@ -283,7 +283,21 @@ structured format.
 - Codex runs the reviewers and the lesson writer only, for now (issue #26). Codex on `specWriter` or `builder` is
   refused when the config loads.
 - Codex roles run `codex exec` with a read-only sandbox, never through a shell, and get the same prompt and answer
-  schema as the Claude ones. A malformed answer is retried once; after that the reviewer counts as failed.
+  schema as the Claude ones. A malformed answer is retried once; after that the reviewer counts as failed. So does any
+  other failure to run codex (a timeout, codex gone after the check, an argument Windows cannot pass safely).
+- On a timeout (30 minutes per session) the factory stops that codex process and rejects at once, so a hung codex cannot
+  hold a run or the poll lock. On Windows it ends the whole tree with `taskkill /T /F` on that one process id (never by
+  name; the direct child is killed if taskkill fails). Elsewhere it sends SIGTERM, which codex's launcher forwards to
+  the native program, and SIGKILL to the direct child after 2 seconds; a process that neither exits nor forwards the
+  signal can outlive the run.
+- `effort` is passed to codex as its reasoning effort. `maxTurns` has no codex equivalent: the config refuses it on a
+  codex role instead of ignoring it.
+- **Codex reads are not confined, so every codex role must opt in.** `--sandbox read-only` stops codex writing; it does
+  not stop it reading any file of your user, and `readOnlyPaths` is not applied to it (it is to the Claude roles).
+  Codex's per-path read rules need its elevated Windows sandbox, which the factory does not set up. A codex role runs
+  only with `"allowUnconfinedReads": true` in its own settings; without it the config is refused, naming the role
+  (`poll` skips that project and continues). The setting is refused on Claude roles. **Breaking:** an existing codex
+  config must add it. Do not opt in on a machine whose files must stay private from the issues and patches it reviews.
 - Before `run` or `poll` starts, the factory checks that `codex` is on `PATH` and logged in (`codex login status`).
   If not, nothing starts, and the message names the roles and the fix (`npm i -g @openai/codex`, `codex login`).
 - Codex reports no price, so its calls add nothing to the estimated cost or the per-task budget.

@@ -1,9 +1,12 @@
 import { readFile, stat, writeFile } from "node:fs/promises";
+import { spawnSync } from "node:child_process";
 import { dirname } from "node:path";
+import { z } from "zod";
 import { describe, expect, it } from "vitest";
 import { AgentFailure, type Workspace } from "../../src/application/ports.ts";
 import type { ProcessRunner } from "../../src/adapters/commandRunner.ts";
-import { CodexLessonWriter, CodexReviewer } from "../../src/adapters/codexAgents.ts";
+import { lessonsSchema, verdictSchema } from "../../src/adapters/claudeAgents.ts";
+import { CodexLessonWriter, CodexReviewer, codexExecArgs } from "../../src/adapters/codexAgents.ts";
 import { SYSTEM_LESSON_WRITER, SYSTEM_REVIEWER } from "../../src/adapters/prompts.ts";
 import type { Spec, Task } from "../../src/domain/types.ts";
 
@@ -36,12 +39,15 @@ function fakeCodex(answers: (string | { code: number; stderr: string })[]) {
   return { run, calls };
 }
 
+/** What the config sets on a codex role that accepted unconfined reads. */
+const OPT = { allowUnconfinedReads: true };
+
 const gone = (path: string) => stat(path).then(() => false, () => true);
 
 describe("CodexReviewer", () => {
   it("runs codex exec read-only in the worktree, with the schema, the answer file, the model and the prompt on stdin", async () => {
     const codex = fakeCodex([JSON.stringify(VERDICT)]);
-    await new CodexReviewer("security", { model: "gpt-5.5" }, ctx, codex.run).review({ task, spec, patch: "diff --git a b" }, ws);
+    await new CodexReviewer("security", { ...OPT, model: "gpt-5.5" }, ctx, codex.run).review({ task, spec, patch: "diff --git a b" }, ws);
     const [call] = codex.calls;
     const schemaFile = call!.args[call!.args.indexOf("--output-schema") + 1]!;
     const answerFile = call!.args[call!.args.indexOf("-o") + 1]!;
@@ -73,7 +79,7 @@ describe("CodexReviewer", () => {
 
   it("leaves the model to codex when none is set", async () => {
     const codex = fakeCodex([JSON.stringify(VERDICT)]);
-    const r = await new CodexReviewer("ux", {}, ctx, codex.run).review({ task, spec, patch: "" }, ws);
+    const r = await new CodexReviewer("ux", OPT, ctx, codex.run).review({ task, spec, patch: "" }, ws);
     expect(codex.calls[0]!.args).not.toContain("-m");
     expect(codex.calls[0]!.args.at(-1)).toBe("-");
     expect(r.model).toBe("codex");
@@ -81,20 +87,20 @@ describe("CodexReviewer", () => {
 
   it("returns the answer in the same verdict shape as the Claude reviewer, tagged with its lens", async () => {
     const codex = fakeCodex([JSON.stringify(VERDICT)]);
-    const r = await new CodexReviewer("code", { model: "gpt-5.5" }, ctx, codex.run).review({ task, spec, patch: "" }, ws);
+    const r = await new CodexReviewer("code", { ...OPT, model: "gpt-5.5" }, ctx, codex.run).review({ task, spec, patch: "" }, ws);
     expect(r).toEqual({ output: { ...VERDICT, lens: "code" }, costUsd: 0, model: "codex/gpt-5.5" });
   });
 
   it("retries a malformed answer once and uses the second answer", async () => {
     const codex = fakeCodex(["not json", JSON.stringify(VERDICT)]);
-    const r = await new CodexReviewer("ui", {}, ctx, codex.run).review({ task, spec, patch: "" }, ws);
+    const r = await new CodexReviewer("ui", OPT, ctx, codex.run).review({ task, spec, patch: "" }, ws);
     expect(codex.calls).toHaveLength(2);
     expect(r.output.summary).toBe("looks fine");
   });
 
   it("fails as an agent failure after a second malformed answer", async () => {
     const codex = fakeCodex(["not json", JSON.stringify({ summary: "no findings field" })]);
-    const error = await new CodexReviewer("ui", {}, ctx, codex.run).review({ task, spec, patch: "" }, ws).catch((e: unknown) => e);
+    const error = await new CodexReviewer("ui", OPT, ctx, codex.run).review({ task, spec, patch: "" }, ws).catch((e: unknown) => e);
     expect(codex.calls).toHaveLength(2);
     expect(error).toBeInstanceOf(AgentFailure);
     expect((error as AgentFailure).message).toMatch(/^codex returned an invalid answer twice: /);
@@ -103,7 +109,7 @@ describe("CodexReviewer", () => {
 
   it("fails on a non-zero exit with the tail of stderr, without a retry", async () => {
     const codex = fakeCodex([{ code: 2, stderr: `${"noise ".repeat(1000)}\nerror: model not available\n` }]);
-    const error = await new CodexReviewer("security", {}, ctx, codex.run).review({ task, spec, patch: "" }, ws).catch((e: unknown) => e);
+    const error = await new CodexReviewer("security", OPT, ctx, codex.run).review({ task, spec, patch: "" }, ws).catch((e: unknown) => e);
     expect(codex.calls).toHaveLength(1);
     expect(error).toBeInstanceOf(AgentFailure);
     const message = (error as Error).message;
@@ -114,11 +120,11 @@ describe("CodexReviewer", () => {
 
   it("removes its temporary schema and answer files, after a success and after a failure", async () => {
     const ok = fakeCodex([JSON.stringify(VERDICT)]);
-    await new CodexReviewer("security", {}, ctx, ok.run).review({ task, spec, patch: "" }, ws);
+    await new CodexReviewer("security", OPT, ctx, ok.run).review({ task, spec, patch: "" }, ws);
     expect(await gone(ok.calls[0]!.folder)).toBe(true);
 
     const bad = fakeCodex([{ code: 1, stderr: "boom" }]);
-    await new CodexReviewer("security", {}, ctx, bad.run).review({ task, spec, patch: "" }, ws).catch(() => {});
+    await new CodexReviewer("security", OPT, ctx, bad.run).review({ task, spec, patch: "" }, ws).catch(() => {});
     expect(await gone(bad.calls[0]!.folder)).toBe(true);
   });
 });
@@ -127,7 +133,7 @@ describe("CodexLessonWriter", () => {
   it("runs read-only in its own temporary folder, not in any repository, and validates the lessons", async () => {
     const lessons = { lessons: [{ title: "t", problem: "p", fix: "f", stack: "node", tags: ["x"] }] };
     const codex = fakeCodex([JSON.stringify(lessons)]);
-    const r = await new CodexLessonWriter({}, codex.run).write({ task, spec, failures: ["tests failed"], stack: "node" });
+    const r = await new CodexLessonWriter(OPT, codex.run).write({ task, spec, failures: ["tests failed"], stack: "node" });
     const call = codex.calls[0]!;
     expect(call.args.slice(0, 7)).toEqual(["exec", "--ignore-user-config", "--ephemeral", "--sandbox", "read-only", "--skip-git-repo-check", "-C"]);
     expect(call.args[7]).toBe(call.folder);
@@ -135,5 +141,101 @@ describe("CodexLessonWriter", () => {
     expect(call.input).toContain("tests failed");
     expect(r).toEqual({ output: lessons, costUsd: 0, model: "codex" });
     expect(await gone(call.folder)).toBe(true);
+  });
+});
+
+describe("codex failures", () => {
+  const failing = (error: Error): ProcessRunner => async () => {
+    throw error;
+  };
+
+  it("turns a timeout into an AgentFailure with no cost and cleans up", async () => {
+    const error = await new CodexReviewer("security", OPT, ctx, failing(new Error("codex was stopped after at most 1800000 ms"))).review({ task, spec, patch: "" }, ws).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(AgentFailure);
+    expect((error as AgentFailure).message).toBe("codex could not run: codex was stopped after at most 1800000 ms");
+    expect((error as AgentFailure).costUsd).toBe(0);
+  });
+
+  it("turns a spawn failure, and a path cmd.exe refuses, into an AgentFailure", async () => {
+    for (const message of ["spawn codex ENOENT", 'cannot pass "a%b" safely through cmd.exe; run the command by hand']) {
+      const error = await new CodexLessonWriter(OPT, failing(new Error(message))).write({ task, spec, failures: [], stack: "node" }).catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(AgentFailure);
+      expect((error as AgentFailure).message).toBe(`codex could not run: ${message}`);
+    }
+  });
+});
+
+describe("codex settings", () => {
+  it("passes effort as a reasoning-effort override before the stdin marker, and nothing without one", async () => {
+    const codex = fakeCodex([JSON.stringify(VERDICT)]);
+    await new CodexReviewer("code", { ...OPT, model: "gpt-5.5", effort: "xhigh" }, ctx, codex.run).review({ task, spec, patch: "" }, ws);
+    const args = codex.calls[0]!.args;
+    expect(args.slice(-4)).toEqual(["gpt-5.5", "-c", "model_reasoning_effort=xhigh", "-"]);
+    const plain = fakeCodex([JSON.stringify(VERDICT)]);
+    await new CodexReviewer("code", OPT, ctx, plain.run).review({ task, spec, patch: "" }, ws);
+    expect(plain.calls[0]!.args).not.toContain("-c");
+  });
+});
+
+/** The structured-output rules OpenAI enforces: every property required, no extra properties, on every object. */
+function strictViolations(node: unknown, path = "$"): string[] {
+  if (Array.isArray(node)) return node.flatMap((n, i) => strictViolations(n, `${path}[${i}]`));
+  if (typeof node !== "object" || node === null) return [];
+  const o = node as Record<string, unknown>;
+  const found: string[] = [];
+  if (o.type === "object") {
+    const props = Object.keys((o.properties as object | undefined) ?? {});
+    if (o.additionalProperties !== false) found.push(`${path}: additionalProperties is not false`);
+    const required = (o.required as string[] | undefined) ?? [];
+    for (const p of props) if (!required.includes(p)) found.push(`${path}: ${p} is not required`);
+  }
+  for (const [k, v] of Object.entries(o)) found.push(...strictViolations(v, `${path}.${k}`));
+  return found;
+}
+
+describe("the answer schemas", () => {
+  for (const [name, schema] of [["verdict", verdictSchema], ["lessons", lessonsSchema]] as const) {
+    it(`the ${name} schema follows the strict structured-output rules`, () => {
+      expect(strictViolations(z.toJSONSchema(schema, { target: "draft-7" }))).toEqual([]);
+    });
+  }
+
+  it("the strict check catches an optional property and an open object", () => {
+    const loose = z.toJSONSchema(z.object({ a: z.string(), b: z.string().optional() }).passthrough(), { target: "draft-7" });
+    expect(strictViolations(loose).length).toBeGreaterThan(0);
+  });
+});
+
+/** Whether a usable codex is installed; the smoke test below never starts a session, so it never calls a model. */
+const help = (() => {
+  const r = spawnSync("codex", ["exec", "--help"], { encoding: "utf8", shell: process.platform === "win32", timeout: 30_000 });
+  return r.status === 0 ? r.stdout : undefined;
+})();
+
+describe.skipIf(help === undefined)("the real codex CLI contract (reads `codex exec --help` only)", () => {
+  it("lists every flag the factory passes", () => {
+    const args = codexExecArgs({ workspace: "w", schemaFile: "s", answerFile: "a", model: "m", effort: "high" });
+    const flags = [...new Set(args.filter((a) => a.startsWith("-") && a !== "-"))];
+    expect(flags.length).toBeGreaterThan(6);
+    const missing = flags.filter((flag) => !new RegExp(String.raw`(^|[\s,])${flag}(?=[\s,=<]|$)`, "m").test(help!));
+    expect(missing).toEqual([]);
+  });
+
+  it("accepts the sandbox value the factory uses", () => {
+    expect(help).toMatch(/--sandbox[\s\S]*?possible values: [^\]]*\bread-only\b/);
+  });
+});
+
+describe("codex without the unconfined-reads opt-in", () => {
+  it("fails as an AgentFailure before starting any codex process", async () => {
+    const codex = fakeCodex([JSON.stringify(VERDICT)]);
+    const review = await new CodexReviewer("security", { model: "gpt-5.5" }, ctx, codex.run).review({ task, spec, patch: "" }, ws).catch((e: unknown) => e);
+    const lesson = await new CodexLessonWriter({ allowUnconfinedReads: false }, codex.run).write({ task, spec, failures: [], stack: "node" }).catch((e: unknown) => e);
+    for (const error of [review, lesson]) {
+      expect(error).toBeInstanceOf(AgentFailure);
+      expect((error as AgentFailure).message).toMatch(/allowUnconfinedReads/);
+      expect((error as AgentFailure).costUsd).toBe(0);
+    }
+    expect(codex.calls).toHaveLength(0);
   });
 });

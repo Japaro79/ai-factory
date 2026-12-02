@@ -13,6 +13,10 @@ import { lessonWriterPrompt, reviewerPrompt, SYSTEM_LESSON_WRITER, SYSTEM_REVIEW
 export interface CodexSettings {
   /** Passed as `-m`; without it codex uses its own default model. */
   model?: string;
+  /** Passed as `-c model_reasoning_effort=<effort>`; without it codex uses its own default. */
+  effort?: string;
+  /** Codex can read any file of the user; the role refuses to start unless this is true (set in the config). */
+  allowUnconfinedReads?: boolean;
 }
 
 /** A reviewer reads a whole worktree; the limit only stops a session that hangs. */
@@ -20,7 +24,7 @@ const CODEX_TIMEOUT_MS = 30 * 60_000;
 const STDERR_TAIL = 800;
 
 /** The `codex exec` arguments: a read-only sandbox, the answer's schema, the final message to a file, the prompt on stdin. */
-export function codexExecArgs(p: { workspace: string; schemaFile: string; answerFile: string; model?: string }): string[] {
+export function codexExecArgs(p: { workspace: string; schemaFile: string; answerFile: string; model?: string; effort?: string }): string[] {
   return [
     "exec",
     // Like the Claude path (no user settings), the factory never inherits ~/.codex/config.toml: a model, profile or MCP
@@ -38,6 +42,8 @@ export function codexExecArgs(p: { workspace: string; schemaFile: string; answer
     "-o",
     p.answerFile,
     ...(p.model ? ["-m", p.model] : []),
+    // Unquoted: codex reads the value as TOML and falls back to the raw string, and a quote could not pass cmd.exe.
+    ...(p.effort ? ["-c", `model_reasoning_effort=${p.effort}`] : []),
     "-",
   ];
 }
@@ -59,13 +65,26 @@ const tail = (text: string) => (text.length > STDERR_TAIL ? `…${text.slice(-ST
  * end of stderr. Codex reports no price, so the cost is 0.
  */
 export async function runCodex<S extends z.ZodType>(opts: CodexRunOptions<S>, run: ProcessRunner = runProcess): Promise<AgentResult<z.infer<S>>> {
+  if (opts.settings.allowUnconfinedReads !== true) {
+    throw new AgentFailure('codex was not started: it can read any file of your user, so the role needs "allowUnconfinedReads": true', 0);
+  }
+  try {
+    return await runCodexSession(opts, run);
+  } catch (error) {
+    // A timeout, a codex that vanished after the precheck or an argument cmd.exe refuses is a failed agent, like any other.
+    if (error instanceof AgentFailure) throw error;
+    throw new AgentFailure(`codex could not run: ${error instanceof Error ? error.message : String(error)}`, 0);
+  }
+}
+
+async function runCodexSession<S extends z.ZodType>(opts: CodexRunOptions<S>, run: ProcessRunner): Promise<AgentResult<z.infer<S>>> {
   const model = opts.settings.model ? `codex/${opts.settings.model}` : "codex";
   const folder = await mkdtemp(join(tmpdir(), "factory-codex-"));
   try {
     const schemaFile = join(folder, "schema.json");
     const answerFile = join(folder, "answer.txt");
     await writeFile(schemaFile, JSON.stringify(z.toJSONSchema(opts.schema, { target: "draft-7" })));
-    const args = codexExecArgs({ workspace: opts.workspace ?? folder, schemaFile, answerFile, model: opts.settings.model });
+    const args = codexExecArgs({ workspace: opts.workspace ?? folder, schemaFile, answerFile, model: opts.settings.model, effort: opts.settings.effort });
     const input = `${opts.systemAppend.trim()}\n\n${opts.prompt}`;
     let problem = "";
     for (let attempt = 1; attempt <= 2; attempt++) {
