@@ -187,6 +187,35 @@ describe("factory gate capture", () => {
     expect((await gate({ action: "capture" }, passed(r.body.task.nonce))).code).toBe(0);
   });
 
+  it("refuses a result whose status contradicts its violations, storing nothing and keeping the review waiting", async () => {
+    const r = await stageAndReview();
+    const nonce = r.body.task.nonce;
+    const passedWithViolations = await gate({ action: "capture" }, { ...failed(nonce), status: "passed" });
+    expect(passedWithViolations.code).toBe(1);
+    expect(passedWithViolations.output).toContain(
+      'The gate result says "passed" but lists 1 violation; a passed result has no violations and a failed one lists at least one. Nothing was stored.',
+    );
+    const failedWithout = await gate({ action: "capture" }, { ...passed(nonce), status: "failed" });
+    expect(failedWithout.code).toBe(1);
+    expect(failedWithout.output).toContain(
+      'The gate result says "failed" but lists no violations; a passed result has no violations and a failed one lists at least one. Nothing was stored.',
+    );
+    expect(await sealCount()).toBe(0);
+    expect(await runGate(repo)).toMatchObject({ code: 1 });
+    // The review is still waiting: a consistent result for the same task is taken.
+    expect(existsSync(r.body.task.changeFile)).toBe(true);
+    expect((await gate({ action: "capture" }, passed(nonce))).code).toBe(0);
+  });
+
+  it("refuses a missing --file with a clear message, storing nothing", async () => {
+    const r = await stageAndReview();
+    const out = await gate({ action: "capture", file: join(home, "missing.json") });
+    expect(out.code).toBe(1);
+    expect(out.output).toContain(`The result file ${join(home, "missing.json")} does not exist; nothing was stored.`);
+    expect(out.output).not.toMatch(/ENOENT/);
+    expect((await gate({ action: "capture" }, passed(r.body.task.nonce))).code).toBe(0);
+  });
+
   it("refuses a capture when no gate review is waiting", async () => {
     const out = await gate({ action: "capture" }, passed("x"));
     expect(out.code).toBe(1);

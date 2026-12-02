@@ -157,6 +157,15 @@ export async function reviewGate(cwd: string, options: { globalRules?: string } 
   };
 }
 
+/** A passed result lists no violations and a failed one lists at least one; a contradiction is refused, never guessed. */
+function checkConsistent(status: "passed" | "failed", count: number): void {
+  if ((status === "passed") === (count === 0)) return;
+  const listed = count === 0 ? "no violations" : `${count} violation${count === 1 ? "" : "s"}`;
+  throw new Error(
+    `The gate result says "${status}" but lists ${listed}; a passed result has no violations and a failed one lists at least one. Nothing was stored.`,
+  );
+}
+
 /** `factory gate capture`: validates the check-gate result for the staged change; a passed one is sealed. */
 export async function captureGate(cwd: string, text: string): Promise<GateOutcome> {
   // The freeze is slow, so it runs before the lock; the record is then read again under the lock.
@@ -165,6 +174,7 @@ export async function captureGate(cwd: string, text: string): Promise<GateOutcom
   const first = await store.pendingGate<PendingGate>();
   if (!first) throw new Error(NO_GATE_REVIEW);
   const { nonce, status, violations } = parseResult(gateSchema, text, "gate");
+  checkConsistent(status, violations.length);
   checkNonce(first.nonce, nonce, "factory gate review");
   if (staged.identity !== first.identity) throw new Error(MOVED);
   return store.withLock(async () => {

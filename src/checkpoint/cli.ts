@@ -148,7 +148,7 @@ export async function checkCommand(args: CheckArgs, deps: CheckDeps = {}): Promi
           ...(args.confirm ? [{ confirm: true as const }] : []),
         ];
         if (targets.length !== 1) return fail("capture needs exactly one of --lens <lens>, --challenge or --confirm.");
-        const text = args.file !== undefined ? await readFile(resolve(args.cwd, args.file), "utf8") : await (deps.stdin ?? readStdin)();
+        const text = args.file !== undefined ? await readResultFile(resolve(args.cwd, args.file)) : await (deps.stdin ?? readStdin)();
         const outcome = await capture(args.cwd, targets[0]!, text, new CheckStore(args.cwd, settings));
         return json(outcome, outcome.outcome === "approved" ? 0 : 2);
       }
@@ -192,6 +192,16 @@ export const GATE_USAGE = `factory gate <action>
       blocks the commit (exit 1), or only warns (exit 0) when .factory/gate.json has "strict": false.`;
 
 /** Runs one `factory gate` action (init stays in the main CLI) and returns what to print, where, and the exit code. */
+/** Reads a captured result from its file; a missing file is refused with a clear message instead of a raw ENOENT. */
+async function readResultFile(path: string): Promise<string> {
+  try {
+    return await readFile(path, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") throw new Error(`The result file ${path} does not exist; nothing was stored.`);
+    throw error;
+  }
+}
+
 export async function gateCommand(args: GateArgs, deps: GateDeps = {}): Promise<{ code: number; output: string; stderr: boolean }> {
   const json = (value: unknown, code: number) => ({ code, output: JSON.stringify(value, null, 2), stderr: false });
   try {
@@ -201,7 +211,7 @@ export async function gateCommand(args: GateArgs, deps: GateDeps = {}): Promise<
         return json(outcome, outcome.outcome === "gate_pending" ? 2 : 0);
       }
       case "capture": {
-        const text = args.file !== undefined ? await readFile(resolve(args.cwd, args.file), "utf8") : await (deps.stdin ?? readStdin)();
+        const text = args.file !== undefined ? await readResultFile(resolve(args.cwd, args.file)) : await (deps.stdin ?? readStdin)();
         const outcome = await captureGate(args.cwd, text);
         return json(outcome, outcome.outcome === "gate_failed" ? 1 : 0);
       }
