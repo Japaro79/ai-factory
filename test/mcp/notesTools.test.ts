@@ -318,10 +318,23 @@ describe("ai-factory-memory project id", () => {
     expect(context).toContain('Project "shop".');
     expect(context).toContain("Y own note");
     expect(context).not.toContain("Old clone decision");
-    const explicit = text(await noRemote.callTool({ name: "memory_context", arguments: { project: "shop" } }));
-    expect(explicit).toContain("Y own note");
-    expect(explicit).not.toContain("Old clone decision");
     expect(notes.list("shop").map((n) => n.title)).toEqual(["Y own note"]);
+  });
+
+  it("reads with the same explicit project a save resolves, even when it is the session's own id", async () => {
+    notes.save({ project: "shop", type: "decision", title: "Old clone decision", content: "first" });
+    await connect({ cwd: await repo("x/shop", "git@github.com:acme/shop.git") });
+    const noRemote = await connect({ cwd: await repo("y/shop") });
+    // Saves with an explicit project keep resolving through the migration record.
+    expect(text(await noRemote.callTool({ name: "memory_save", arguments: { title: "Explicit save", content: "stored under the id", type: "other", project: "shop" } }))).toContain(
+      `in project "${ID}"`,
+    );
+    const found = text(await noRemote.callTool({ name: "memory_search", arguments: { query: "stored under", project: "shop" } }));
+    expect(found).toContain("Explicit save");
+    const context = text(await noRemote.callTool({ name: "memory_context", arguments: { project: "shop" } }));
+    expect(context).toContain("Explicit save");
+    expect(context).toContain("Old clone decision");
+    expect(notes.list("shop")).toEqual([]);
   });
 
   it("reports topic conflicts in the migration line", async () => {

@@ -131,11 +131,10 @@ function registerNoteTools(server: McpServer, notes: SqliteNotes, currentProject
   /** An explicit project goes through the migrations, so an old folder-style name still finds its moved notes. */
   const pick = (project: string | undefined) => (project === undefined ? currentProject : notes.resolveProject(project));
   /**
-   * What a read covers: this session's project, or an explicit one. An old folder name also covers the notes still
-   * stored under it (saved by an older build after the migration); the session's own id is never widened.
+   * What a read covers: this session's project, or an explicit one resolved the way saves resolve it. An old folder
+   * name also covers the notes still stored under it (saved by an older build after the migration).
    */
-  const scopeOf = (project: string | undefined): string[] =>
-    project === undefined || project === currentProject ? [currentProject] : notes.readableProjects(project);
+  const scopeOf = (project: string | undefined): string[] => (project === undefined ? [currentProject] : notes.readableProjects(project));
   const scopeNote = (scope: string[]) => (scope.length > 1 ? [`Includes notes still stored under the old name "${scope[1]}".`] : []);
   server.registerTool(
     "memory_save",
