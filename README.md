@@ -89,7 +89,7 @@ factory poll [--project <name>] [--dry-run]                   open issues labele
 factory check-config --project <name>                         print the resolved target, checks and limits
 factory dashboard [--port 4747]                               live dashboard over every registered project
 factory plan new|revise|approve|show|list                      plan an app in text until you approve it (see "Plan an app")
-factory create <plan id> --name <name> --parent <dir> [--owner <o>] [--dry-run]   create the app from an approved plan (see "Create the app from an approved plan")
+factory create <plan id> --name <name> --parent <dir> --owner <o> [--dry-run]   create the app from an approved plan (see "Create the app from an approved plan")
 factory mcp                                                   serve the lessons and the session memory over MCP (stdio)
 factory memory export [--project <p>] [--file <f>]            notes and lessons as JSON lines, to stdout or a new file
 factory memory import --file <f>                              add an export's notes and lessons, skipping those already stored
@@ -120,7 +120,7 @@ call, so you can try the whole flow for free.
 ## Create the app from an approved plan
 
 ```
-factory create <plan id> --name <name> --parent <dir> [--owner <github owner>] [--dry-run] [--json]
+factory create <plan id> --name <name> --parent <dir> --owner <github owner> [--dry-run] [--json]
 ```
 
 Only an approved plan can be built. `--parent` is required (the factory never guesses where your projects live) and
@@ -136,8 +136,8 @@ no AI call, it:
    (`chore: scaffold <name> from approved plan v<N>`) and registers the project (a stack without a template has no
    `project.json` and is not registered);
 4. unless `--dry-run`, creates a **private** GitHub repository with `gh repo create <owner/>name --private --source <dir> --push`
-   (needs `gh` on your PATH, signed in). Without `--owner`, `gh` uses your own account, and `project.json` gets the
-   placeholder `owner/<name>` as `githubRepo`; edit it after creating the repo.
+   (needs `gh` on your PATH, signed in). `--owner` is required, so `project.json` names the real `owner/<name>`
+   repository. A name already in the project registry is refused before anything is written.
 
 If the repository step fails, the local project stays and the error says so. Tests never reach GitHub: they run in
 temporary folders with a stub `gh`.

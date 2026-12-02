@@ -10,7 +10,7 @@ async function record(status: "draft" | "approved"): Promise<PlanRecord> {
   return status === "approved" ? approve(draft) : draft;
 }
 
-function fakes(rec: PlanRecord | undefined, existing?: { empty: boolean }) {
+function fakes(rec: PlanRecord | undefined, existing?: { empty: boolean }, registered?: string) {
   const calls: string[] = [];
   const written: string[] = [];
   const deps: CreateDeps = {
@@ -22,7 +22,10 @@ function fakes(rec: PlanRecord | undefined, existing?: { empty: boolean }) {
     },
     git: { init: async (_d, branch) => void calls.push(`init ${branch}`), commitAll: async (_d, m) => void calls.push(`commit ${m}`) },
     host: { createPrivate: async (i) => (calls.push(`host ${JSON.stringify(i)}`), { url: `https://github.com/${i.owner}/${i.name}` }) },
-    catalog: { add: async (i) => void calls.push(`catalog ${i.name}`) },
+    catalog: {
+      add: async (i) => void calls.push(`catalog ${i.name}`),
+      find: async (name) => (name === registered ? { repoPath: "elsewhere/acme-shop" } : undefined),
+    },
     config: { render: () => "{}\n" },
   };
   return { deps, calls, written };
@@ -36,6 +39,10 @@ describe("createProject", () => {
       ["unknown plan", [undefined], {}, 'Unknown plan "plan-1"'],
       ["non-empty folder", [await record("approved"), { empty: false }], {}, "already exists and is not empty"],
       ["invalid name", [await record("approved")], { name: "Acme Shop" }, 'Invalid project name "Acme Shop"'],
+      ["reserved Windows name", [await record("approved")], { name: "con" }, 'Invalid project name "con"'],
+      ["registered name", [await record("approved"), undefined, "acme-shop"], {}, 'project name "acme-shop" is already used by elsewhere/acme-shop'],
+      ["missing owner", [await record("approved")], { owner: undefined }, "--owner <github owner> is required"],
+      ["invalid owner", [await record("approved")], { owner: "a&b" }, 'Invalid GitHub owner "a&b"'],
     ];
     for (const [label, args, over, message] of cases) {
       const f = fakes(...args);

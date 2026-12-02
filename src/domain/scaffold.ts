@@ -1,5 +1,5 @@
 /** What a new project starts with, decided in code from the approved plan. Pure: no I/O, no AI. */
-import { findVersion, renderPlanMarkdown, type PlanRecord } from "./plan.ts";
+import { findVersion, renderPlanMarkdown, validatePlan, type PlanRecord } from "./plan.ts";
 
 export interface ScaffoldFile {
   path: string;
@@ -16,8 +16,11 @@ export interface Scaffold {
 const NAME_RULE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 
 /** Throws a clear error unless the name is a file-safe folder and repository name. */
+/** Device names Windows refuses as folder names, whatever the extension. */
+const RESERVED = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/;
+
 export function validateProjectName(name: string): void {
-  if (!NAME_RULE.test(name) || name.length > 60) {
+  if (!NAME_RULE.test(name) || name.length > 60 || RESERVED.test(name)) {
     throw new Error(`Invalid project name "${name}": use lowercase letters, digits and single dashes (at most 60 characters), for example "acme-shop".`);
   }
 }
@@ -117,6 +120,7 @@ export function scaffoldFor(record: PlanRecord, name: string): Scaffold {
   const approved = findVersion(record, record.approvedVersion);
   if (!approved) throw new Error(`Plan ${record.id} has no version ${record.approvedVersion}.`);
   const plan = approved.plan;
+  validatePlan(plan); // a hand-edited plan.json must not make two phases share one spec file
   const template = templateOf(plan.stack.name);
   const t = template === "generic" ? undefined : TEMPLATES[template];
 
