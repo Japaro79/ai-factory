@@ -242,7 +242,7 @@ describe("factory config Models screen", () => {
 
   it("shows the AI per factory role of each registered project read-only, with the file and key to edit", async () => {
     const example = JSON.parse(await readFile("examples/project.json", "utf8"));
-    example.reviewers.security = { provider: "codex" };
+    example.reviewers.security = { provider: "codex", allowUnconfinedReads: true };
     const repo = join(root, "repo");
     await mkdir(join(repo, ".factory"), { recursive: true });
     const configPath = join(repo, ".factory", "project.json");

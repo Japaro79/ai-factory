@@ -524,7 +524,7 @@ describe("factory config Projects screen", () => {
 
   it("lists the registered projects and the config of the selected one, read-only, with its file and the command that changes it", async () => {
     const first = await register("alpha");
-    const second = await register("beta", (c) => (c.reviewers.code = { provider: "codex", model: "gpt-5.5" }));
+    const second = await register("beta", (c) => (c.reviewers.code = { provider: "codex", model: "gpt-5.5", allowUnconfinedReads: true }));
     const before = [await read(first), await read(second), await read(join(root, "projects.json"))];
     const app = open();
     await app.frame(has("> claude-code"));
