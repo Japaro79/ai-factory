@@ -64,13 +64,13 @@ factory setup sync                       # refresh only the agents already insta
 factory setup uninstall [--dry-run]      # remove the harness from the agents that have it; or --agent codex
 factory setup doctor                     # read-only health check; --json for a machine-readable report
 factory setup restore <backup id>        # undo, with the id printed by install, sync or uninstall
-factory config                           # the same install, sync, uninstall, subagent models, Checkpoint switch and doctor in a terminal UI
+factory config                           # the same install, sync, uninstall, subagent models, Checkpoint switch, projects and doctor in a terminal UI
 ```
 
 `factory config` (a terminal only) lists the agents with their state and the stored preset and style. Enter on an agent
 shows its actions; Enter on an action shows the `--dry-run` output, and only `y` runs it for real, printing the same
 backup id and `factory setup restore <id>` line. Tab or `1`-`5` switch screens (Health shows the `setup doctor` lines,
-`r` refreshes; Projects is coming soon), arrows or `j`/`k` move, `q` or Esc go back or quit. Long
+`r` refreshes), arrows or `j`/`k` move, `q` or Esc go back or quit. Long
 output is cut to the terminal height with a `… N more lines` line, so the prompt stays visible. Without a terminal it
 prints `factory config needs an interactive terminal; use the factory commands instead.` and exits 1.
 
@@ -98,6 +98,14 @@ removes it when it did not exist), since a backup records the exact path. `facto
 backup. Outside a git repository only the global switch is offered. A `check.json` that is not valid JSON (or cannot be
 read) is said so on the screen and in the preview before the write replaces it; the write itself stays identical to the
 command's, and the backup holds the old file.
+
+The Projects screen lists the registered projects (the registry behind `factory projects`) and, for the selected one,
+its config file, repository, target, checks, limits and the AI per role, read through the same config loader. It is
+read-only: edit the config file by hand; `factory init --repo <repo> --force` is offered only when the registry
+points at the file init writes for that repository (`.factory/project.json`), not for one added with `--config`. Names
+and paths with control characters are shown escaped on one line. A registry or a config
+that cannot be read is reported by kind of problem only, never with text from the file, and one broken project does not
+hide the others.
 
 `sync` finds the agents that already have the harness by our own markers (an `ai-factory` block in the instruction
 file, or our Antigravity rule files) and never installs into a new one.
