@@ -39,15 +39,28 @@ async function note(deps: CreateDeps, planId: string, step: string, outcome: "ok
   }
 }
 
+/** GitHub user and organization names: letters, digits and single dashes, at most 39 characters. */
+const OWNER_RULE = /^[A-Za-z0-9](?:-?[A-Za-z0-9]){0,38}$/;
+
+/** The owner is required so project.json never points at a repository that does not exist. */
+function validateOwner(owner: string | undefined): string {
+  if (!owner) throw new Error("--owner <github owner> is required: the project config names its repository as owner/name.");
+  if (!OWNER_RULE.test(owner)) throw new Error(`Invalid GitHub owner "${owner}".`);
+  return owner;
+}
+
 /** Creates the project from an approved plan. Every refusal happens before anything is written. */
 export async function createProject(input: CreateInput, deps: CreateDeps): Promise<CreateResult> {
   validateProjectName(input.name);
+  const owner = validateOwner(input.owner);
   const record = await loadPlan(deps.plans, input.planId);
   const scaffold = scaffoldFor(record, input.name); // refuses a plan that is not approved
   const dir = join(input.parentDir, input.name);
   if ((await deps.files.exists(dir)) && !(await deps.files.isEmptyDir(dir))) {
     throw new Error(`The folder ${dir} already exists and is not empty; pick another --name or --parent.`);
   }
+  const clash = await deps.catalog.find(input.name);
+  if (clash) throw new Error(`project name "${input.name}" is already used by ${clash.repoPath}; pass another --name`);
 
   const written: string[] = [];
   for (const file of scaffold.files) {
@@ -55,7 +68,7 @@ export async function createProject(input: CreateInput, deps: CreateDeps): Promi
     written.push(file.path);
   }
   if (scaffold.configurable) {
-    const githubRepo = `${input.owner ?? "owner"}/${input.name}`;
+    const githubRepo = `${owner}/${input.name}`;
     await deps.files.write(dir, PROJECT_JSON, deps.config.render(dir, githubRepo));
     written.push(PROJECT_JSON);
   }
@@ -67,7 +80,7 @@ export async function createProject(input: CreateInput, deps: CreateDeps): Promi
   const result: CreateResult = { dir, files: written, registered: scaffold.configurable };
   if (!input.dryRun) {
     try {
-      result.repoUrl = (await deps.host.createPrivate({ owner: input.owner, name: input.name, dir })).url;
+      result.repoUrl = (await deps.host.createPrivate({ owner, name: input.name, dir })).url;
     } catch (error) {
       await note(deps, record.id, "project-repo", "error", String(error));
       throw new Error(`The project was created in ${dir} but the private GitHub repository was not: ${error instanceof Error ? error.message : error}`);

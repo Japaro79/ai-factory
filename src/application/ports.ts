@@ -161,6 +161,8 @@ export interface RepoHost {
 /** The project registry (`ProjectRegistry` satisfies it). */
 export interface ProjectCatalog {
   add(input: { name: string; repoPath: string; configPath: string }): Promise<unknown>;
+  /** The registered project with this name, if any. */
+  find(name: string): Promise<{ repoPath: string } | undefined>;
 }
 
 /** Renders the project's `.factory/project.json` from the files already written in `dir`. */

@@ -1,7 +1,7 @@
 import { createProject, type CreateDeps } from "../application/createProject.ts";
 import type { CommandResult } from "./plan.ts";
 
-export const CREATE_USAGE = "factory create <plan id> --name <name> --parent <dir> [--owner <github owner>] [--dry-run] [--json]";
+export const CREATE_USAGE = "factory create <plan id> --name <name> --parent <dir> --owner <github owner> [--dry-run] [--json]";
 
 export interface CreateArgs {
   id?: string;

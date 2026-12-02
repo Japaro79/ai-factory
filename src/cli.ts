@@ -58,7 +58,7 @@ Usage:
   factory gate init|review|capture|run         Commit gate: your agent's check-gate subagent checks the staged files
                                               against the repo rules (AGENTS.md) and seals them; the pre-commit hook
                                               only checks the seal (no AI call). Run "factory gate" for its options.
-  factory create <plan id> --name <name> --parent <dir> [--owner <github owner>] [--dry-run] [--json]
+  factory create <plan id> --name <name> --parent <dir> --owner <github owner> [--dry-run] [--json]
                                               Create the app from an approved plan: folder, scaffold, git, docs, registry
                                               and (without --dry-run) a private GitHub repository with the first push.
   factory plan new|revise|approve|show|list   Plan an app in text: describe the idea and the platform (pc, mobile or both);

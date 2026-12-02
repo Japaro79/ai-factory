@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { chmod, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
@@ -63,7 +64,7 @@ async function approvedPlan(platform: "pc" | "mobile" = "pc", planner: Planner =
 }
 const run = (args: Partial<CreateArgs>) =>
   createCommand(
-    { name: "acme-shop", parent: parent(), dryRun: false, json: false, ...args },
+    { name: "acme-shop", parent: parent(), owner: "acme", dryRun: false, json: false, ...args },
     { plans: store(), files: new FsProjectFiles(), git: new GitCli(), host: new GhRepoHost(), catalog: new ProjectRegistry(registryFile()), config: projectConfigBuilder },
   );
 const ghCalls = async () =>
@@ -82,7 +83,7 @@ describe("factory create (real adapters, temp dirs, stub gh)", () => {
     expect(r.output).toContain(`Created ${proj}`);
     expect(gitLog(proj)).toEqual(["chore: scaffold acme-shop from approved plan v1"]);
     const config = await loadConfig(join(proj, ".factory", "project.json"));
-    expect(config.target.githubRepo).toBe("owner/acme-shop");
+    expect(config.target.githubRepo).toBe("acme/acme-shop");
     expect("delivery" in config).toBe(false);
     expect(await readdir(join(proj, "docs", "plan"))).toEqual(["v1.md"]);
     expect(await readdir(join(proj, "docs", "specs"))).toEqual(["phase-p1.md", "phase-p2.md"]);
@@ -90,6 +91,16 @@ describe("factory create (real adapters, temp dirs, stub gh)", () => {
     const registry = await new ProjectRegistry(registryFile()).list();
     expect(registry.map((p) => [p.name, p.repoPath])).toEqual([["acme-shop", proj]]);
     expect(spawnSync("git", ["status", "--porcelain"], { cwd: proj, encoding: "utf8" }).stdout).toBe("");
+  });
+
+  it("refuses a registered name before writing anything", async () => {
+    const id = await approvedPlan();
+    expect((await run({ id, dryRun: true })).code).toBe(0);
+    const other = join(dir, "other");
+    const r = await run({ id, parent: other, dryRun: true });
+    expect(r.code).toBe(1);
+    expect(r.output).toContain('project name "acme-shop" is already used');
+    expect(existsSync(join(other, "acme-shop"))).toBe(false);
   });
 
   it("never calls gh on a dry run, and calls it with a private repo create otherwise", async () => {
@@ -159,7 +170,7 @@ describe("factory create (real CLI, offline)", () => {
     const created = cli(["plan", "new", "--platform", "pc", "--text", "a notes app", "--dry-run"]);
     const id = /^Plan (\S+)  v1/.exec(created.stdout)![1]!;
     expect(cli(["plan", "approve", id]).status).toBe(0);
-    const made = cli(["create", id, "--name", "acme-notes", "--parent", parent(), "--dry-run"]);
+    const made = cli(["create", id, "--name", "acme-notes", "--parent", parent(), "--owner", "acme", "--dry-run"]);
     expect([made.status, made.stderr]).toEqual([0, ""]);
     expect(made.stdout).toContain("Dry run: no GitHub repository was created.");
     expect(gitLog(join(parent(), "acme-notes"))).toHaveLength(1);
