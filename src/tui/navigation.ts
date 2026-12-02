@@ -1,17 +1,19 @@
 import type { AgentId } from "../harness/rules.ts";
 import type { AgentsView } from "./screens/AgentsScreen.tsx";
+import type { CheckView } from "./screens/CheckpointScreen.tsx";
 import type { ModelsView } from "./screens/ModelsScreen.tsx";
+import { checkChoices, type CheckChoice, type CheckpointPreview, type CheckpointStatus } from "./checkpointState.ts";
 import { agentActions, type AgentAction, type AgentsOverview, type AgentStatus, type Loaded, type ModelPreview, type ModelsTable, type Outcome, type ProjectRoles, type Settings } from "./state.ts";
 
 /**
- * The screens of `factory config` and the pure navigation over them, with no Ink import. Checkpoint and Projects are
- * listed already so the keys 1-5 stay stable; they show "coming soon" until their screens land.
+ * The screens of `factory config` and the pure navigation over them, with no Ink import. Projects is listed already so
+ * the keys 1-5 stay stable; it shows "coming soon" until its screen lands.
  */
 
 export const SCREENS = [
   { id: "agents", label: "Agents", ready: true },
   { id: "models", label: "Models", ready: true },
-  { id: "checkpoint", label: "Checkpoint", ready: false },
+  { id: "checkpoint", label: "Checkpoint", ready: true },
   { id: "projects", label: "Projects", ready: false },
   { id: "health", label: "Health", ready: true },
 ] as const;
@@ -122,14 +124,18 @@ export interface Model {
   modelRow: number;
   modelColumn: number;
   modelsView: ModelsView;
+  checkpoint?: Loaded<CheckpointStatus>;
+  checkRow: number;
+  checkView: CheckView;
   /** Whether the "Press y to ..." prompt of the ready preview now on a view has been written to the terminal. */
   painted: boolean;
 }
 
-export const initialModel: Model = { screen: "agents", selected: 0, view: { kind: "list" }, modelRow: 0, modelColumn: 0, modelsView: { kind: "list" }, painted: false };
+export const initialModel: Model = { screen: "agents", selected: 0, view: { kind: "list" }, modelRow: 0, modelColumn: 0, modelsView: { kind: "list" }, checkRow: 0, checkView: { kind: "list" }, painted: false };
 
 /** The text both ready previews show; a write containing it is the proof that the prompt reached the terminal. */
-export const CONFIRM_MARKS = ["Press y to run it", "Press y to save it"] as const;
+export const CONFIRM_MARKS = ["Press y to run it", "Press y to save it", "Press y to switch it"] as const;
+
 
 export type Event =
   | { type: "key"; input: string; key: KeyInfo }
@@ -142,6 +148,10 @@ export type Event =
   | { type: "agentPreviewed"; agent: AgentId; action: AgentAction; outcome: Outcome }
   | { type: "agentFinished"; agent: AgentId; action: AgentAction; outcome: Outcome }
   | { type: "wrote" }
+  | { type: "checkpointLoaded"; checkpoint: Loaded<CheckpointStatus> }
+  | { type: "checkpointPreviewed"; preview: CheckpointPreview }
+  | { type: "checkpointFailed"; choice: CheckChoice; outcome: Outcome }
+  | { type: "checkpointSaved"; choice: CheckChoice; outcome: Outcome }
   | { type: "modelPreviewed"; preview: ModelPreview; typed: string }
   | { type: "modelFailed"; subagent: string; agent: AgentId; outcome: Outcome }
   | { type: "modelSaved"; subagent: string; agent: AgentId; outcome: Outcome };
@@ -152,7 +162,9 @@ export type Effect =
   | { kind: "previewAgent"; agent: AgentId; action: AgentAction }
   | { kind: "runAgent"; agent: AgentId; action: AgentAction }
   | { kind: "previewModel"; subagent: string; agent: AgentId; text: string }
-  | { kind: "saveModel"; subagent: string; agent: AgentId; text: string };
+  | { kind: "saveModel"; subagent: string; agent: AgentId; text: string }
+  | { kind: "previewCheckpoint"; choice: CheckChoice }
+  | { kind: "saveCheckpoint"; choice: CheckChoice };
 
 export interface Step {
   model: Model;
@@ -198,6 +210,39 @@ function modelsKey(model: Model, input: string, key: KeyInfo): Step | undefined 
   }
 }
 
+/** The switches the Checkpoint screen offers now, none while its status is unread. */
+const choicesOf = (model: Model): CheckChoice[] => (model.checkpoint?.value ? checkChoices(model.checkpoint.value) : []);
+
+/** The keys of the Checkpoint screen: a switch is previewed first and saved only by a painted, unmodified y. */
+function checkpointKey(model: Model, input: string, key: KeyInfo): Step | undefined {
+  const view = model.checkView;
+  const back = (notice?: string): Model => ({ ...model, checkView: { kind: "list", notice } });
+  switch (view.kind) {
+    case "list": {
+      const choices = choicesOf(model);
+      const step = stepForKey(input, key);
+      if (step) return stay({ ...model, checkRow: moveSelection(model.checkRow, step, choices.length) });
+      const choice = choices[model.checkRow];
+      if (key.return && choice) return stay({ ...model, checkView: { kind: "busy", message: `Previewing factory check mode ${choice.mode} --scope ${choice.scope}...` } }, { kind: "previewCheckpoint", choice });
+      if (input === "r") return stay({ ...model, checkpoint: undefined });
+      return undefined;
+    }
+    case "busy":
+      return stay(model);
+    case "preview": {
+      const { preview } = view;
+      if (isConfirm(input, key) && preview.changed && preview.outcome.code === 0) {
+        if (!model.painted) return stay(model);
+        const { choice } = preview;
+        return stay({ ...model, checkView: { kind: "busy", message: `Switching Checkpoint ${choice.mode} for ${choice.scope}...` } }, { kind: "saveCheckpoint", choice });
+      }
+      return stay(back("Cancelled; nothing changed."));
+    }
+    case "result":
+      return stay(back());
+  }
+}
+
 /** One key, applied to the model: a ready preview is confirmed only by y, and only once its prompt is painted. */
 function onKey(model: Model, input: string, key: KeyInfo): Step {
   const { view, screen } = model;
@@ -218,6 +263,10 @@ function onKey(model: Model, input: string, key: KeyInfo): Step {
   }
   if (screen === "models") {
     const taken = modelsKey(model, input, key);
+    if (taken) return taken;
+  }
+  if (screen === "checkpoint") {
+    const taken = checkpointKey(model, input, key);
     if (taken) return taken;
   }
 
@@ -260,7 +309,8 @@ export function reduce(model: Model, event: Event): Step {
     case "painted": {
       const readyAgents = model.view.kind === "preview" && model.view.outcome.code === 0;
       const readyModel = model.modelsView.kind === "preview" && model.modelsView.preview.changed && model.modelsView.preview.outcome.code === 0;
-      return stay((readyAgents || readyModel) && !model.painted ? { ...model, painted: true } : model);
+      const readyCheck = model.checkView.kind === "preview" && model.checkView.preview.changed && model.checkView.preview.outcome.code === 0;
+      return stay((readyAgents || readyModel || readyCheck) && !model.painted ? { ...model, painted: true } : model);
     }
     case "agentsLoaded":
       return stay({ ...model, agents: event.overview.agents ?? model.agents, settings: event.overview.settings ?? model.settings, agentsError: event.overview.error });
@@ -286,6 +336,17 @@ export function reduce(model: Model, event: Event): Step {
       return stay({ ...model, modelsView: { kind: "preview", preview: event.preview, typed: event.typed }, painted: false });
     case "modelFailed":
       return stay({ ...model, modelsView: { kind: "result", subagent: event.subagent, agent: event.agent, outcome: event.outcome } });
+    case "checkpointLoaded": {
+      const status = event.checkpoint.value;
+      const rows = status ? checkChoices(status).length : 0;
+      return stay({ ...model, checkpoint: event.checkpoint, checkRow: Math.min(model.checkRow, Math.max(0, rows - 1)) });
+    }
+    case "checkpointPreviewed":
+      return stay({ ...model, checkView: { kind: "preview", preview: event.preview }, painted: false });
+    case "checkpointFailed":
+      return stay({ ...model, checkView: { kind: "result", choice: event.choice, outcome: event.outcome } });
+    case "checkpointSaved":
+      return stay({ ...model, checkpoint: undefined, checkView: { kind: "result", choice: event.choice, outcome: event.outcome } });
     case "modelSaved":
       return stay({ ...model, health: undefined, models: undefined, modelsView: { kind: "result", subagent: event.subagent, agent: event.agent, outcome: event.outcome } });
   }

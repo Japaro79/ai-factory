@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import type { ProjectEntry } from "../adapters/projectRegistry.ts";
+import { loadCheckpoint, previewCheckpoint, saveCheckpoint, type CheckChoice, type CheckpointPreview, type CheckpointStatus } from "./checkpointState.ts";
 import { loadConfig, providerOf, type ProviderName } from "../config.ts";
 import type { Backups } from "../harness/backups.ts";
 import type { CommandRunner } from "../harness/claudeMcp.ts";
@@ -33,6 +34,10 @@ export interface TuiEnv {
   runCommand?: CommandRunner;
   /** The registered projects, as `factory projects` lists them; absent means none. */
   projects?: { list(): Promise<ProjectEntry[]> };
+  /** The global Checkpoint settings file (check.json); defaults to ~/.ai-factory/check.json. */
+  checkSettings?: string;
+  /** The directory `factory config` started in, which is the repository of the Checkpoint switch when `factory check` would find one there. */
+  cwd?: string;
   /** The PATH and platform for the `factory` launcher. Only the CLI passes the real ones; absent means none is touched. */
   launcher?: LauncherEnv;
 }
@@ -325,6 +330,9 @@ export interface TuiActions {
   previewModel(subagent: string, agent: AgentId, typed: string): Promise<ModelPreview>;
   saveModel(subagent: string, agent: AgentId, typed: string): Promise<Outcome>;
   loadRoles(): Promise<Loaded<ProjectRoles[]>>;
+  loadCheckpoint(): Promise<Loaded<CheckpointStatus>>;
+  previewCheckpoint(choice: CheckChoice): Promise<CheckpointPreview>;
+  saveCheckpoint(choice: CheckChoice): Promise<Outcome>;
 }
 
 export const bindActions = (env: TuiEnv): TuiActions => ({
@@ -338,4 +346,7 @@ export const bindActions = (env: TuiEnv): TuiActions => ({
   previewModel: (subagent, agent, typed) => previewModel(env, subagent, agent, typed),
   saveModel: (subagent, agent, typed) => saveModel(env, subagent, agent, typed),
   loadRoles: () => settle(() => loadRoles(env)),
+  loadCheckpoint: () => settle(() => loadCheckpoint(env)),
+  previewCheckpoint: (choice) => previewCheckpoint(env, choice),
+  saveCheckpoint: (choice) => saveCheckpoint(env, choice),
 });
