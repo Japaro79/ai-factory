@@ -12,6 +12,9 @@ const SKIP = new Set([SELF, "package-lock.json"]);
 
 // Built from parts so this file does not match itself if someone removes it from SKIP.
 const BLOCKED_WORDS = [["ha", "shi"], ["Ja", "paro79"], ["pa", "jar"]].map((p) => p.join(""));
+// The npm package name and its repository URL are public identifiers on purpose (they contain the owner's account
+// name); only these exact strings are exempt, so any other mention of the name still fails.
+const PUBLIC_IDS = ["@japaro79/ai-factory", "github.com/Japaro79/ai-factory"];
 const RULES: Array<{ name: string; pattern: RegExp }> = [
   { name: "absolute Windows user/documents path", pattern: /\b[A-Z]:[\\/](?:Users|Documentos|Documents)\b/i },
   // Placeholder users such as /home/user/ are fine; a real one is not.
@@ -39,7 +42,8 @@ describe("public repo hygiene", () => {
       } catch {
         continue; // deleted in the working tree
       }
-      text.split(/\r?\n/).forEach((line, i) => {
+      text.split(/\r?\n/).forEach((raw, i) => {
+        const line = PUBLIC_IDS.reduce((l, id) => l.split(id).join(""), raw);
         for (const rule of RULES) if (rule.pattern.test(line)) leaks.push(`${file}:${i + 1} ${rule.name}: ${line.trim().slice(0, 100)}`);
       });
     }

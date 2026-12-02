@@ -44,7 +44,7 @@ export interface LauncherFile {
 
 /** The files of the launcher for a checkout. */
 export function launcherFiles(factoryHome: string, platform: NodeJS.Platform): LauncherFile[] {
-  const [, tsx, cli] = factoryCommand(factoryHome);
+  const [, ...cli] = factoryCommand(factoryHome);
   const sh = seal(
     [
       "#!/bin/sh",
@@ -58,7 +58,7 @@ export function launcherFiles(factoryHome: string, platform: NodeJS.Platform): L
       "done",
       "unset IFS",
       'if [ -z "$n" ]; then echo "factory: node was not found in an absolute PATH folder" >&2; exit 127; fi',
-      `exec "$n" ${shQuote(tsx!)} ${shQuote(cli!)} "$@"`,
+      `exec "$n" ${cli.map(shQuote).join(" ")} "$@"`,
       "",
     ].join("\n"),
     "#",
@@ -69,7 +69,7 @@ export function launcherFiles(factoryHome: string, platform: NodeJS.Platform): L
     [
       MARK,
       'import { spawnSync } from "node:child_process";',
-      `const result = spawnSync(process.execPath, [${JSON.stringify(tsx)}, ${JSON.stringify(cli)}, ...process.argv.slice(2)], { stdio: "inherit" });`,
+      `const result = spawnSync(process.execPath, [${cli.map((a) => JSON.stringify(a)).join(", ")}, ...process.argv.slice(2)], { stdio: "inherit" });`,
       'if (result.error) console.error(`factory: ${result.error.message}`);',
       "process.exit(result.status ?? 1);",
       "",

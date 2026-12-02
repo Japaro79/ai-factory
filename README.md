@@ -45,10 +45,24 @@ Design rules:
 - Only when a role runs on Codex: the [Codex CLI](https://github.com/openai/codex) on your `PATH`, logged in (`codex login`)
 - The toolchain of each project you point it at (Flutter, Go, …) on your `PATH`
 
+## Install
+
+From the npm registry (no clone; Node 22.13 or newer):
+
+```bash
+npm i -g @japaro79/ai-factory      # or: pnpm add -g @japaro79/ai-factory / bun add -g @japaro79/ai-factory
+factory setup install --dry-run    # see what it would change, then run it without --dry-run
+npx @japaro79/ai-factory --help    # or run it once, with nothing installed
+```
+
+An npm install updates with `npm i -g @japaro79/ai-factory@latest`; `factory update` only prints that command and
+changes nothing. The package holds the compiled code and the harness assets; the examples below start from a clone
+instead, which is how you work on the factory itself.
+
 ## Quick start
 
 ```bash
-git clone <this repo> ai-factory && cd ai-factory
+git clone <this repo> ai-factory && cd ai-factory && cd ai-factory
 npm install
 
 npx tsx src/cli.ts add --repo ../my-app                 # detect the stack, write ../my-app/.factory/project.json, register it
@@ -281,6 +295,7 @@ takes one round and a few minutes.
 ## Development
 
 ```bash
+npm run build                         # compile src/ to dist/ (what the npm package runs; `npm pack` does it too)
 npm test                              # unit, adapter (real git, no network) and repo-hygiene tests
 npm run typecheck
 npx tsx scripts/sdk-smoke.ts          # one cheap real reviewer call

@@ -70,6 +70,25 @@ The PR template asks for a Risk line: `Risk: none` or `Risk: item N (reason)`. A
 - An agent may only *raise* risk, never lower it.
 - Every new tool an agent can use goes through the guard (`src/adapters/toolGuard.ts`) and gets a test.
 
+## Publishing (maintainer)
+
+The package is `@japaro79/ai-factory`; `.github/workflows/publish.yml` publishes it when a GitHub release is published
+(or when run by hand). It never runs on a pull request. One-time setup by the owner of the npm account:
+
+1. Create the npm scope: sign in to npmjs.com and create the user or organization whose name is the scope of the package
+   name in `package.json` (the scope of a personal account is its user name).
+2. Create an **automation** access token (npm > Access Tokens, type Automation, or a granular token that can publish
+   this package). Automation tokens skip the one-time password, which a workflow cannot enter.
+3. Add it as the repository secret `NPM_TOKEN` (Settings > Secrets and variables > Actions > New repository secret).
+   Without it the workflow stops at its first step with a clear error.
+4. Publish a release (Releases > Draft a new release, with a tag such as `v0.1.0` that matches `version` in
+   `package.json`; bump it first, npm refuses to publish the same version twice). The workflow runs `npm ci`,
+   `typecheck` and the tests, then `npm publish --provenance --access public`.
+
+Check a release locally without publishing: `npm pack` builds `dist/` and writes the tarball; list it with `tar -tzf`,
+or install it into a throwaway folder with `npm install -g <tarball> --prefix <temp dir>`. `test/package/npm.test.ts`
+does this with temp `HOME`, `APPDATA`, `XDG_*` and npm cache.
+
 ## No personal data
 
 The repo must never contain local paths, personal emails, user names or private project names. Personal data lives
