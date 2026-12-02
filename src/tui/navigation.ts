@@ -3,7 +3,7 @@ import type { AgentsView } from "./screens/AgentsScreen.tsx";
 import type { CheckView } from "./screens/CheckpointScreen.tsx";
 import type { ModelsView } from "./screens/ModelsScreen.tsx";
 import { checkChoices, type CheckChoice, type CheckpointPreview, type CheckpointStatus } from "./checkpointState.ts";
-import { agentActions, type AgentAction, type AgentsOverview, type AgentStatus, type Loaded, type ModelPreview, type ModelsTable, type Outcome, type ProjectRoles, type Settings } from "./state.ts";
+import { agentActions, type AgentAction, type AgentsOverview, type AgentStatus, type Loaded, type ModelPreview, type ModelsTable, type Outcome, type ProjectRoles, type SavedModel, type Settings } from "./state.ts";
 
 /**
  * The screens of `factory config` and the pure navigation over them, with no Ink import. The keys 1-5 pick them.
@@ -50,20 +50,39 @@ export function columnStepForKey(input: string, key: { leftArrow: boolean; right
 }
 
 /** What typed text adds to an inline editor: the printable characters only, never control or escape characters. */
-export const printable = (input: string): string => input.replace(/[\u0000-\u001F\u007F]/g, "");
+export const printable = (input: string): string => input.replace(/[\u0000-\u001F\u007F-\u009F]/g, "");
+
+const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 
 /**
  * One key in an inline editor that opens with its value selected: while selected, typing replaces the whole value and
  * Backspace clears it; afterwards typing appends and Backspace deletes the last character.
  */
 export function editValue(text: string, selected: boolean, key: { erase: true } | { typed: string }): { text: string; selected: false } {
-  if ("erase" in key) return { text: selected ? "" : text.slice(0, -1), selected: false };
+  if ("erase" in key) return { text: selected ? "" : [...graphemes.segment(text)].slice(0, -1).map((g) => g.segment).join(""), selected: false };
   return { text: (selected ? "" : text) + key.typed, selected: false };
 }
 
 /** Text with control characters shown as escapes (`\n`, `\x1b`), so a name or path can never break the screen. */
 export const escapeControl = (text: string): string =>
   text.replace(/[\u0000-\u001F\u007F-\u009F]/g, (c) => ({ "\n": "\\n", "\r": "\\r", "\t": "\\t" })[c] ?? `\\x${c.charCodeAt(0).toString(16).padStart(2, "0")}`);
+
+/** How many terminal rows a line takes at `columns` columns (at least one; a long path wraps). */
+export const wrappedRows = (text: string, columns: number): number => Math.max(1, Math.ceil(text.length / Math.max(1, columns)));
+
+/** The first lines that fit in `max` terminal rows once wrapped at `columns`, the last row saying how many more there are. */
+export function capRows<T extends { text: string }>(lines: T[], max: number, columns: number): { shown: T[]; hidden: number } {
+  const total = lines.reduce((sum, line) => sum + wrappedRows(line.text, columns), 0);
+  if (total <= max) return { shown: lines, hidden: 0 };
+  const shown: T[] = [];
+  let used = 1; // the "more lines" row
+  for (const line of lines) {
+    used += wrappedRows(line.text, columns);
+    if (used > max && shown.length) break;
+    shown.push(line);
+  }
+  return { shown, hidden: lines.length - shown.length };
+}
 
 /** The terminal height, with 24 rows when the terminal reports none (a pipe, a test). */
 export const terminalRows = (rows: number | undefined): number => (rows && rows > 0 ? rows : 24);
@@ -114,6 +133,12 @@ export interface KeyInfo {
 export const isConfirm = (input: string, key: KeyInfo): boolean =>
   input === "y" && !key.ctrl && !key.meta && !key.super && !key.hyper && (key.eventType === undefined || key.eventType === "press");
 
+/** Whether a write to the terminal carries a confirmation prompt, however the terminal's width wrapped or colored it. */
+export const isPaintedWrite = (text: string): boolean => {
+  const plain = text.replace(/\u001B\[[0-9;?]*[A-Za-z]/g, "").replace(/\s+/g, "");
+  return CONFIRM_MARKS.some((mark) => plain.includes(mark.replace(/\s+/g, "")));
+};
+
 export interface Model {
   screen: ScreenId;
   agents?: AgentStatus[];
@@ -134,6 +159,8 @@ export interface Model {
   projectRow: number;
   /** Whether the "Press y to ..." prompt of the ready preview now on a view has been written to the terminal. */
   painted: boolean;
+  /** Whether a y was ignored because the prompt was not painted yet, so the preview says nothing was written. */
+  ignoredConfirm?: boolean;
 }
 
 export const initialModel: Model = { screen: "agents", selected: 0, view: { kind: "list" }, modelRow: 0, modelColumn: 0, modelsView: { kind: "list" }, checkRow: 0, checkView: { kind: "list" }, projectRow: 0, painted: false };
@@ -165,7 +192,7 @@ export type Event =
   | { type: "checkpointSaved"; choice: CheckChoice; outcome: Outcome }
   | { type: "modelPreviewed"; preview: ModelPreview; typed: string }
   | { type: "modelFailed"; subagent: string; agent: AgentId; outcome: Outcome }
-  | { type: "modelSaved"; subagent: string; agent: AgentId; outcome: Outcome };
+  | { type: "modelSaved"; subagent: string; agent: AgentId; outcome: SavedModel; typed: string };
 
 /** What the container runs after a step: the only side effects of a key. */
 export type Effect =
@@ -173,7 +200,7 @@ export type Effect =
   | { kind: "previewAgent"; agent: AgentId; action: AgentAction }
   | { kind: "runAgent"; agent: AgentId; action: AgentAction }
   | { kind: "previewModel"; subagent: string; agent: AgentId; text: string }
-  | { kind: "saveModel"; subagent: string; agent: AgentId; text: string }
+  | { kind: "saveModel"; subagent: string; agent: AgentId; text: string; from?: string }
   | { kind: "previewCheckpoint"; choice: CheckChoice }
   | { kind: "saveCheckpoint"; choice: CheckChoice };
 
@@ -209,9 +236,9 @@ function modelsKey(model: Model, input: string, key: KeyInfo): Step | undefined 
       const { preview, typed } = modelsView;
       if (isConfirm(input, key) && preview.changed && preview.outcome.code === 0) {
         // The prompt must have reached the terminal: a y typed before it is neither a confirmation nor a cancel.
-        if (!model.painted) return stay(model);
+        if (!model.painted) return stay({ ...model, ignoredConfirm: true });
         const { subagent, agent } = preview;
-        return stay({ ...model, modelsView: { kind: "busy", message: `Saving the ${subagent} model for ${agent} in harness.json...` } }, { kind: "saveModel", subagent, agent, text: typed });
+        return stay({ ...model, modelsView: { kind: "busy", message: `Saving the ${subagent} model for ${agent} in harness.json...` } }, { kind: "saveModel", subagent, agent, text: typed, from: preview.from });
       }
       return stay(back("Cancelled; nothing changed."));
     }
@@ -243,7 +270,7 @@ function checkpointKey(model: Model, input: string, key: KeyInfo): Step | undefi
     case "preview": {
       const { preview } = view;
       if (isConfirm(input, key) && preview.changed && preview.outcome.code === 0) {
-        if (!model.painted) return stay(model);
+        if (!model.painted) return stay({ ...model, ignoredConfirm: true });
         const { choice } = preview;
         return stay({ ...model, checkView: { kind: "busy", message: `Switching Checkpoint ${choice.mode} for ${choice.scope}...` } }, { kind: "saveCheckpoint", choice });
       }
@@ -259,7 +286,7 @@ function onKey(model: Model, input: string, key: KeyInfo): Step {
   const { view, screen } = model;
   if (view.kind === "preview") {
     if (isConfirm(input, key) && view.outcome.code === 0) {
-      if (!model.painted) return stay(model);
+      if (!model.painted) return stay({ ...model, ignoredConfirm: true });
       return stay({ ...model, view: { kind: "busy", message: `Running factory setup ${view.action} --agent ${view.agent}...` } }, { kind: "runAgent", agent: view.agent, action: view.action });
     }
     return stay({ ...model, view: { kind: "list", notice: "Cancelled; nothing changed." } });
@@ -342,14 +369,14 @@ export function reduce(model: Model, event: Event): Step {
     case "rolesLoaded":
       return stay({ ...model, roles: event.roles });
     case "agentPreviewed":
-      return stay({ ...model, view: { kind: "preview", agent: event.agent, action: event.action, outcome: event.outcome }, painted: false });
+      return stay({ ...model, view: { kind: "preview", agent: event.agent, action: event.action, outcome: event.outcome }, painted: false, ignoredConfirm: false });
     case "agentFinished":
       return stay({ ...model, view: { kind: "result", agent: event.agent, action: event.action, outcome: event.outcome } });
     case "wrote":
       // After a real write the doctor and the model table are read again the next time they show.
       return stay({ ...model, health: undefined, models: undefined });
     case "modelPreviewed":
-      return stay({ ...model, modelsView: { kind: "preview", preview: event.preview, typed: event.typed }, painted: false });
+      return stay({ ...model, modelsView: { kind: "preview", preview: event.preview, typed: event.typed }, painted: false, ignoredConfirm: false });
     case "modelFailed":
       return stay({ ...model, modelsView: { kind: "result", subagent: event.subagent, agent: event.agent, outcome: event.outcome } });
     case "projectsLoaded": {
@@ -363,12 +390,14 @@ export function reduce(model: Model, event: Event): Step {
       return stay({ ...model, checkpoint: event.checkpoint, checkRow: Math.min(model.checkRow, Math.max(0, rows - 1)) });
     }
     case "checkpointPreviewed":
-      return stay({ ...model, checkView: { kind: "preview", preview: event.preview }, painted: false });
+      return stay({ ...model, checkView: { kind: "preview", preview: event.preview }, painted: false, ignoredConfirm: false });
     case "checkpointFailed":
       return stay({ ...model, checkView: { kind: "result", choice: event.choice, outcome: event.outcome } });
     case "checkpointSaved":
       return stay({ ...model, checkpoint: undefined, checkView: { kind: "result", choice: event.choice, outcome: event.outcome } });
     case "modelSaved":
+      // The cell changed since the preview: nothing was written, and the fresh preview must be confirmed by a new y.
+      if (event.outcome.stale) return stay({ ...model, models: undefined, modelsView: { kind: "preview", preview: event.outcome.stale, typed: event.typed }, painted: false, ignoredConfirm: false });
       return stay({ ...model, health: undefined, models: undefined, modelsView: { kind: "result", subagent: event.subagent, agent: event.agent, outcome: event.outcome } });
   }
 }

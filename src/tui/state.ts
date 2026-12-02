@@ -185,7 +185,14 @@ export interface ModelsTable {
 
 /** Why harness.json cannot be edited as the settings object (not valid JSON, or a root that is not an object), if so. */
 async function harnessProblem(file: string): Promise<string | undefined> {
-  const text = await readFile(file, "utf8").catch(() => "");
+  let text: string;
+  try {
+    text = await readFile(file, "utf8");
+  } catch (error) {
+    // No file means every model is the default; a file that exists but cannot be read must not look like that.
+    const code = (error as NodeJS.ErrnoException).code;
+    return code === "ENOENT" ? undefined : `${file} cannot be read (${code ?? "error"}); fix its permissions or remove it.`;
+  }
   if (!text.trim()) return undefined;
   let parsed: unknown;
   try {
@@ -193,8 +200,12 @@ async function harnessProblem(file: string): Promise<string | undefined> {
   } catch {
     return `${file} is not valid JSON; fix it by hand (comments and trailing commas are not allowed).`;
   }
-  const plain = typeof parsed === "object" && parsed !== null && !Array.isArray(parsed);
-  return plain ? undefined : `${file} is not a JSON object; fix it by hand.`;
+  const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
+  if (!isObject(parsed)) return `${file} is not a JSON object; fix it by hand.`;
+  const agents = parsed.agents;
+  const valid = agents === undefined || (isObject(agents) && Object.values(agents).every((models) => isObject(models) && Object.values(models).every((model) => typeof model === "string")));
+  // By kind only: the value that is wrong is never shown.
+  return valid ? undefined : `${file}: "agents" is not a valid models map (each subagent needs a model string per agent); fix it by hand.`;
 }
 
 /**
@@ -226,13 +237,16 @@ export interface ModelPreview {
 const modelValue = (typed: string) => typed.trim() || undefined;
 
 /** Stores (or, as a dry run, plans) one subagent model through the harness.json writer setup's --style and --preset use. */
-function storeModel(env: TuiEnv, subagent: string, agent: AgentId, typed: string, dryRun: boolean, out: (line: string) => void): Promise<boolean> {
+function storeModel(env: TuiEnv, subagent: string, agent: AgentId, typed: string, dryRun: boolean, out: (line: string) => void, guard?: (settings: Record<string, any>) => void): Promise<boolean> {
   const model = modelValue(typed);
   return storeHarnessSetting(
     { file: settingsFileOf(env), backups: env.backups, dryRun, out },
     `${subagent} model for ${agent}`,
     model ?? "default (entry removed)",
-    (settings) => withAgentModel(settings, subagent, agent, model),
+    (settings) => {
+      guard?.(settings);
+      return withAgentModel(settings, subagent, agent, model);
+    },
   );
 }
 
@@ -243,19 +257,44 @@ export async function previewModel(env: TuiEnv, subagent: string, agent: AgentId
   const to = modelValue(typed);
   let changed = false;
   const outcome = await capture(async (out) => {
-    changed = await storeModel(env, subagent, agent, typed, true, out);
+    // An entry that is already empty has nothing to clear.
+    changed = from === undefined && to === undefined ? false : await storeModel(env, subagent, agent, typed, true, out);
     if (!changed) out(`Nothing to change: ${subagent} already uses ${from ?? "the default"} for ${agent}.`);
     return 0;
   });
   return { file, subagent, agent, from, to, changed, outcome };
 }
 
-/** Saves one model in harness.json after a backup, printing the backup id and the restore line. */
-export const saveModel = (env: TuiEnv, subagent: string, agent: AgentId, typed: string): Promise<Outcome> =>
-  capture(async (out) => {
-    await storeModel(env, subagent, agent, typed, false, out);
+/** A save result; `stale` is a fresh preview when the cell changed since the preview the save was confirmed on (nothing was written). */
+export type SavedModel = Outcome & { stale?: ModelPreview };
+
+class StaleCell extends Error {}
+
+/**
+ * Saves one model in harness.json after a backup, printing the backup id and the restore line. With `expected` (the
+ * value the confirmed preview showed), a cell that changed since then is not overwritten: nothing is written and a fresh
+ * preview comes back instead. The check reads the very settings the write is merged into.
+ */
+export async function saveModel(env: TuiEnv, subagent: string, agent: AgentId, typed: string, expected?: { from?: string }): Promise<SavedModel> {
+  let outside = false;
+  const guard = expected && ((settings: Record<string, any>) => {
+    const now = settings?.agents?.[subagent]?.[agent];
+    if ((typeof now === "string" ? now : undefined) !== expected.from) throw new StaleCell();
+  });
+  const outcome = await capture(async (out) => {
+    try {
+      await storeModel(env, subagent, agent, typed, false, out, guard);
+    } catch (error) {
+      if (!(error instanceof StaleCell)) throw error;
+      outside = true;
+    }
     return 0;
   });
+  if (!outside) return outcome;
+  const fresh = await previewModel(env, subagent, agent, typed);
+  fresh.outcome.lines.unshift({ text: "harness.json changed since the preview; nothing was written. This is a new preview of the same change.", error: false });
+  return { ...outcome, stale: fresh };
+}
 
 /** The AI one factory role runs on; `role` is its key path in the project config. */
 export interface RoleAi {
@@ -364,7 +403,7 @@ export interface TuiActions {
   loadHealth(): Promise<Outcome>;
   loadModels(): Promise<Loaded<ModelsTable>>;
   previewModel(subagent: string, agent: AgentId, typed: string): Promise<ModelPreview>;
-  saveModel(subagent: string, agent: AgentId, typed: string): Promise<Outcome>;
+  saveModel(subagent: string, agent: AgentId, typed: string, expected?: { from?: string }): Promise<SavedModel>;
   loadRoles(): Promise<Loaded<ProjectRoles[]>>;
   /** The registered projects with their configs, read-only; never rejects, and one bad project never hides the others. */
   loadProjects(): Promise<Loaded<{ registry: string; projects: ProjectRoles[] }>>;
@@ -382,7 +421,7 @@ export const bindActions = (env: TuiEnv): TuiActions => ({
   loadHealth: () => loadHealth(env),
   loadModels: () => settle(() => loadModels(env)),
   previewModel: (subagent, agent, typed) => previewModel(env, subagent, agent, typed),
-  saveModel: (subagent, agent, typed) => saveModel(env, subagent, agent, typed),
+  saveModel: (subagent, agent, typed, expected) => saveModel(env, subagent, agent, typed, expected),
   loadRoles: () => settle(() => loadRoles(env)),
   loadProjects: () => settle(async () => ({ registry: env.projects?.file ?? "the project registry", projects: await loadProjectDetails(env) })),
   loadCheckpoint: () => settle(() => loadCheckpoint(env)),

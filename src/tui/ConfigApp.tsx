@@ -1,6 +1,6 @@
 import { Box, useApp, useInput, useStdout } from "ink";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { CONFIRM_MARKS, initialModel, outputBudget, reduce, terminalRows, type Effect, type Event, type Model } from "./navigation.ts";
+import { initialModel, isPaintedWrite, outputBudget, reduce, terminalRows, type Effect, type Event, type Model } from "./navigation.ts";
 import { AgentsScreen } from "./screens/AgentsScreen.tsx";
 import { CheckpointScreen } from "./screens/CheckpointScreen.tsx";
 import { HealthScreen } from "./screens/HealthScreen.tsx";
@@ -93,11 +93,11 @@ function perform(effect: Effect, actions: TuiActions, dispatch: (event: Event) =
         .then((outcome) => dispatch({ type: "checkpointSaved", choice, outcome }));
     }
     case "saveModel": {
-      const { subagent, agent, text } = effect;
+      const { subagent, agent, text, from } = effect;
       return void actions
-        .saveModel(subagent, agent, text)
+        .saveModel(subagent, agent, text, { from })
         .catch(failed)
-        .then((outcome) => dispatch({ type: "modelSaved", subagent, agent, outcome }));
+        .then((outcome) => dispatch({ type: "modelSaved", subagent, agent, outcome, typed: text }));
     }
   }
 }
@@ -112,6 +112,7 @@ export function ConfigApp({ actions, onQuit }: ConfigAppProps) {
   const { exit } = useApp();
   const { stdout } = useStdout();
   const rows = useRows();
+  const columns = (stdout as { columns?: number }).columns || 80;
   const [model, setModel] = useState<Model>(initialModel);
   const live = useRef<Model>(initialModel);
 
@@ -139,7 +140,7 @@ export function ConfigApp({ actions, onQuit }: ConfigAppProps) {
     const watching = function (this: unknown, ...args: Parameters<typeof original>) {
       const written = (original as (...rest: unknown[]) => boolean).apply(stdout, args);
       const text = args[0];
-      if (typeof text === "string" && CONFIRM_MARKS.some((mark) => text.includes(mark))) dispatch({ type: "painted" });
+      if (typeof text === "string" && isPaintedWrite(text)) dispatch({ type: "painted" });
       return written;
     } as typeof original;
     stdout.write = watching;
@@ -206,6 +207,7 @@ export function ConfigApp({ actions, onQuit }: ConfigAppProps) {
             view={model.view}
             error={model.agentsError}
             maxLines={outputBudget(rows, RESERVED_ROWS.agents)}
+            ignored={model.ignoredConfirm}
           />
         ) : model.screen === "models" ? (
           <ModelsScreen
@@ -215,11 +217,12 @@ export function ConfigApp({ actions, onQuit }: ConfigAppProps) {
             column={model.modelColumn}
             view={model.modelsView}
             maxLines={outputBudget(rows, RESERVED_ROWS.models)}
+            ignored={model.ignoredConfirm}
           />
         ) : model.screen === "checkpoint" ? (
-          <CheckpointScreen status={model.checkpoint} selected={model.checkRow} view={model.checkView} maxLines={outputBudget(rows, RESERVED_ROWS.checkpoint)} />
+          <CheckpointScreen status={model.checkpoint} selected={model.checkRow} view={model.checkView} maxLines={outputBudget(rows, RESERVED_ROWS.checkpoint)} ignored={model.ignoredConfirm} />
         ) : model.screen === "projects" ? (
-          <ProjectsScreen data={model.projects} selected={model.projectRow} maxLines={outputBudget(rows, RESERVED_ROWS.projects)} />
+          <ProjectsScreen data={model.projects} selected={model.projectRow} maxLines={outputBudget(rows, RESERVED_ROWS.projects)} columns={columns} />
         ) : (
           <HealthScreen health={model.health} maxLines={outputBudget(rows, RESERVED_ROWS.health)} />
         )}
