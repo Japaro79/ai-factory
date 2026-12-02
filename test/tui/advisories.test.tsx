@@ -449,6 +449,50 @@ describe("verifier corrections", () => {
     }
   }, 120_000);
 
+  it("C3: after the stale preview a non-string cell is reported, and two painted y presses write nothing", async () => {
+    for (const outside of [5, null, { x: 1 }]) {
+      await writeFile(settingsFile(), JSON.stringify({ agents: { "factory-writer-x": { "claude-code": "a" } } }));
+      const app = open();
+      await selectCell(app, "factory-builder");
+      app.stdin.write(ENTER);
+      await app.frame(has("Model for factory-builder"));
+      app.stdin.write("haiku");
+      await app.frame(has("haiku_"));
+      app.stdin.write(ENTER);
+      await app.frame(has("Press y to save it"));
+      const text = JSON.stringify({ agents: { "factory-builder": { "claude-code": outside } } });
+      await writeFile(settingsFile(), text);
+      app.stdin.write("y");
+      const frame = await app.frame(hasWrapped("not a valid models map"));
+      expect(frame).not.toContain("Press y to save it");
+      app.stdin.write("y");
+      // The second y confirms nothing: it cancels, and the table says the file must be fixed by hand.
+      await app.frame(hasWrapped("cannot be shown or edited"));
+      expect(await readFile(settingsFile(), "utf8")).toBe(text);
+      expect(await tree(join(root, "backups"))).toEqual([]);
+      cleanup();
+    }
+  });
+
+  it("C3: a cell that was absent at the preview and an agents map that turns invalid before y write nothing", async () => {
+    await writeFile(settingsFile(), JSON.stringify({ agents: { "factory-writer-x": { "claude-code": "a" } } }));
+    const app = open();
+    await selectCell(app, "factory-builder");
+    app.stdin.write(ENTER);
+    await app.frame(has("Model for factory-builder"));
+    app.stdin.write("haiku");
+    await app.frame(has("haiku_"));
+    app.stdin.write(ENTER);
+    await app.frame(has("Press y to save it"));
+    const text = JSON.stringify({ agents: "SECRET-TOKEN" });
+    await writeFile(settingsFile(), text);
+    app.stdin.write("y");
+    const frame = await app.frame(hasWrapped("not a valid models map"));
+    expect(frame).not.toContain("SECRET-TOKEN");
+    expect(await readFile(settingsFile(), "utf8")).toBe(text);
+    expect(await tree(join(root, "backups"))).toEqual([]);
+  });
+
   it("A4: d and u scroll the project details, so every line can be reached", async () => {
     const example = await readFile("examples/project.json", "utf8");
     const configPath = join(root, "project.json");

@@ -202,9 +202,16 @@ async function harnessProblem(file: string): Promise<string | undefined> {
   }
   const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
   if (!isObject(parsed)) return `${file} is not a JSON object; fix it by hand.`;
-  const agents = parsed.agents;
+  return modelsProblem(parsed, file);
+}
+
+/** Why the `agents` map of a settings object cannot hold models, by kind only (the wrong value is never shown). */
+function modelsProblem(settings: Record<string, any>, file: string): string | undefined {
+  const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
+  // A root that is not an object keeps the refusal of the writer itself.
+  if (!isObject(settings)) return undefined;
+  const agents = settings.agents;
   const valid = agents === undefined || (isObject(agents) && Object.values(agents).every((models) => isObject(models) && Object.values(models).every((model) => typeof model === "string")));
-  // By kind only: the value that is wrong is never shown.
   return valid ? undefined : `${file}: "agents" is not a valid models map (each subagent needs a model string per agent); fix it by hand.`;
 }
 
@@ -258,7 +265,11 @@ const rawCell = (settings: Record<string, any>, subagent: string, agent: AgentId
 /** The dry run of saving one model: what changes and in which file, writing nothing. */
 export async function previewModel(env: TuiEnv, subagent: string, agent: AgentId, typed: string): Promise<ModelPreview> {
   const file = settingsFileOf(env);
-  const raw = rawCell(await readHarnessSettings(file), subagent, agent);
+  const settings = await readHarnessSettings(file);
+  // A models map that cannot hold models is reported, never offered for a save.
+  const problem = modelsProblem(settings, file);
+  if (problem) return { file, subagent, agent, changed: false, outcome: { code: 1, lines: [{ text: problem, error: true }] } };
+  const raw = rawCell(settings, subagent, agent);
   const from = typeof raw === "string" ? raw : undefined;
   const seen = JSON.stringify(raw);
   const to = modelValue(typed);
@@ -276,6 +287,7 @@ export async function previewModel(env: TuiEnv, subagent: string, agent: AgentId
 export type SavedModel = Outcome & { stale?: ModelPreview };
 
 class StaleCell extends Error {}
+class InvalidModels extends Error {}
 
 /**
  * Saves one model in harness.json after a backup, printing the backup id and the restore line. With `expected` (the
@@ -284,20 +296,28 @@ class StaleCell extends Error {}
  */
 export async function saveModel(env: TuiEnv, subagent: string, agent: AgentId, typed: string, expected?: { seen?: string }): Promise<SavedModel> {
   let outside = false;
-  const guard = expected && ((settings: Record<string, any>) => {
+  let invalid: string | undefined;
+  const guard = (settings: Record<string, any>) => {
     // The raw value, so a cell edited outside to a number, null or an object is a change too.
-    if (JSON.stringify(rawCell(settings, subagent, agent)) !== expected.seen) throw new StaleCell();
-  });
+    if (expected && JSON.stringify(rawCell(settings, subagent, agent)) !== expected.seen) throw new StaleCell();
+    // Whatever was seen, an invalid models map is never written over.
+    const problem = modelsProblem(settings, settingsFileOf(env));
+    if (problem) throw new InvalidModels(problem);
+  };
   const outcome = await capture(async (out) => {
     try {
       await storeModel(env, subagent, agent, typed, false, out, guard);
     } catch (error) {
+      if (error instanceof InvalidModels) {
+        invalid = error.message;
+        return 1;
+      }
       if (!(error instanceof StaleCell)) throw error;
       outside = true;
     }
     return 0;
   });
-  if (!outside) return outcome;
+  if (!outside) return invalid ? { ...outcome, lines: [{ text: invalid, error: true }] } : outcome;
   const fresh = await previewModel(env, subagent, agent, typed);
   fresh.outcome.lines.unshift({ text: "harness.json changed since the preview; nothing was written. This is a new preview of the same change.", error: false });
   return { ...outcome, stale: fresh };
