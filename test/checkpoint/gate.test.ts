@@ -70,6 +70,33 @@ describe("factory gate init", () => {
     // Blocking is the default: a commit without a seal does not go through.
     expect(JSON.parse(await readFile(join(repo, ".factory", "gate.json"), "utf8"))).toMatchObject({ rules: "AGENTS.md", strict: true });
   });
+
+  it("sets up a repository with no commits yet, whose first commit is then reviewed against an empty base", async () => {
+    const fresh = await mkdtemp(join(tmpdir(), "factory-gate-fresh-"));
+    try {
+      const g = (...args: string[]) => execFileSync("git", args, { cwd: fresh, encoding: "utf8" }).trim();
+      g("init", "-q", "-b", "main");
+      expect(await initGate(fresh, ["node", "/opt/f/cli.ts"])).toEqual(["created .factory/gate.json", "installed the pre-commit hook"]);
+      await writeFile(join(fresh, "AGENTS.md"), "REJECT if:\n- console.log in production code\n");
+      await writeFile(join(fresh, "b.ts"), "export const b = 1;\n");
+      g("add", "b.ts");
+      const review = await gateCommand({ action: "review", cwd: fresh }, { globalRules: missingRules() });
+      expect(review.code).toBe(2);
+      expect(JSON.parse(review.output)).toMatchObject({ outcome: "gate_pending" });
+      expect((await runGate(fresh)).code).toBe(1); // still unsealed, so the strict default blocks it
+    } finally {
+      await rm(fresh, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses a folder that is not a git repository with a clear message", async () => {
+    const plain = await mkdtemp(join(tmpdir(), "factory-gate-plain-"));
+    try {
+      await expect(initGate(plain, ["node", "/opt/f/cli.ts"])).rejects.toThrow(/^gate: .* is not inside a git repository\.$/);
+    } finally {
+      await rm(plain, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("factory gate without a known action", () => {
@@ -79,6 +106,11 @@ describe("factory gate without a known action", () => {
       expect(r).toMatchObject({ code: 1, stderr: true });
       expect(r.output).toContain("factory gate <action>");
     }
+  });
+
+  it("says first which action is missing or unknown", async () => {
+    expect((await gateCommand({ action: undefined, cwd: repo })).output.split("\n")[0]).toBe("factory gate: choose an action: init, review, capture or run.");
+    expect((await gateCommand({ action: "bogus", cwd: repo })).output.split("\n")[0]).toBe('factory gate: unknown action "bogus".');
   });
 });
 

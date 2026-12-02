@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { appendFile, chmod, mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { FACTORY_HOME } from "../adapters/projectRegistry.ts";
-import { freezeCandidate, type Candidate } from "./candidate.ts";
+import { freezeCandidate, repoRoot, type Candidate } from "./candidate.ts";
 import { checkNonce } from "./flow.ts";
 import { changeBlock, escapeClosing } from "./instructions.ts";
 import { gateSchema, jsonSchema, parseResult } from "./schemas.ts";
@@ -101,7 +101,7 @@ const sealKey = (identity: string) => `gate:${identity}`;
 
 /** `factory gate init`: the config (when missing) and a pre-commit hook that keeps any hook already there. */
 export async function initGate(cwd: string, command: string[]): Promise<string[]> {
-  const root = (await freezeCandidate(cwd, { staged: true })).root;
+  const root = await repoRoot(cwd); // works before the first commit too
   const done: string[] = [];
   const configPath = join(root, GATE_CONFIG);
   try {

@@ -220,9 +220,13 @@ export async function gateCommand(args: GateArgs, deps: GateDeps = {}): Promise<
         // A missing seal is reported on stderr, whether the commit is blocked or only warned about.
         return { code: r.code, output: r.message, stderr: r.message === UNSEALED_BLOCKED || r.message === UNSEALED_WARNING };
       }
-      default:
+      default: {
         // Like before review and capture existed, a missing or unknown action is an error.
-        return { code: 1, output: GATE_USAGE, stderr: true };
+        const first = args.action === undefined ? "factory gate: choose an action: init, review, capture or run." : `factory gate: unknown action "${args.action}".`;
+        return { code: 1, output: `${first}
+
+${GATE_USAGE}`, stderr: true };
+      }
     }
   } catch (error) {
     return { code: 1, output: error instanceof Error ? error.message : String(error), stderr: true };
