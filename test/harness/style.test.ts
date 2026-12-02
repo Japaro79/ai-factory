@@ -125,6 +125,18 @@ describe("setup install --style", () => {
     expect(await tree()).toEqual([]);
   });
 
+  it("stores the style through the shared harness.json writer, keeping the other keys, with a backup restore undoes", async () => {
+    const before = `${JSON.stringify({ preset: "rules", agents: { "factory-builder": { opencode: "x/y" } }, mine: true }, null, 2)}\n`;
+    await writeFile(settingsFile(), before);
+    expect(await run("install", "neutral", "codex")).toBe(0);
+    const line = out[0]!.match(/^style: neutral stored in (.+), backup (\S+) \(undo: factory setup restore (\S+)\)$/);
+    expect(line?.[1]).toBe(settingsFile());
+    expect(line?.[3]).toBe(line?.[2]);
+    expect(JSON.parse(await readFile(settingsFile(), "utf8"))).toEqual({ preset: "rules", agents: { "factory-builder": { opencode: "x/y" } }, mine: true, style: "neutral" });
+    await new Backups(join(home, "backups")).restore(line![2]!);
+    expect(await readFile(settingsFile(), "utf8")).toBe(before);
+  });
+
   it("a stored value that is not a style skips each agent with the reason, changing nothing", async () => {
     expect(await run("install", undefined, "claude-code")).toBe(0);
     await writeFile(settingsFile(), JSON.stringify({ style: "loud" }));
