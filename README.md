@@ -261,7 +261,7 @@ A full example: [examples/project.json](examples/project.json).
 
 ### Choosing the AI per role
 
-Every role runs on Claude unless its settings name another `provider`. The reviewers and the lesson writer can run on
+Every role runs on Claude unless its settings name another `provider`. The spec writer, the reviewers and the lesson writer can run on
 [Codex](https://github.com/openai/codex) instead (`"provider": "codex"`, with an optional `model`; without one, codex
 uses its default for your account). The factory ignores your own `~/.codex/config.toml`, so a model or profile set there
 for interactive use never changes what the factory runs; set a `model` here only if your account can use it:
@@ -273,14 +273,15 @@ for interactive use never changes what the factory runs; set a `model` here only
   "ui": { "model": "claude-sonnet-5-5", "effort": "medium", "maxTurns": 20 },
   "code": { "provider": "codex", "allowUnconfinedReads": true }
 },
-"memory": { "lessonWriter": { "provider": "codex", "allowUnconfinedReads": true } }
+"memory": { "lessonWriter": { "provider": "codex", "allowUnconfinedReads": true } },
+"specWriter": { "provider": "codex", "allowUnconfinedReads": true }
 ```
 
 Why: a reviewer built on the same model as the builder shares its blind spots and tends to miss what the builder
 missed. A reviewer from another model judges the change with different eyes, and its findings come back in the same
 structured format.
 
-- Codex runs the reviewers and the lesson writer only, for now (issue #26). Codex on `specWriter` or `builder` is
+- Codex runs the spec writer, the reviewers and the lesson writer; the builder stays on Claude. Codex on `builder` is
   refused when the config loads.
 - Codex roles run `codex exec` with a read-only sandbox, never through a shell, and get the same prompt and answer
   schema as the Claude ones. A malformed answer is retried once; after that the reviewer counts as failed. So does any

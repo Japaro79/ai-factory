@@ -10,9 +10,9 @@ export type ProviderName = "claude" | "codex";
 /** The provider a role's settings name. Claude is the default, so a config without any provider behaves as before. */
 export const providerOf = (settings: { provider?: ProviderName }): ProviderName => settings.provider ?? "claude";
 
-/** The spec writer and the builder write files; only Claude runs them for now (issue #26). */
+/** The builder writes files; only Claude runs it. The spec writer, the reviewers and the lesson writer only read. */
 const writerOnlyClaude = (role: string) =>
-  `codex is supported for reviewers and the lesson writer only (issue #26); set provider to "claude" for ${role}`;
+  `codex is supported for the spec writer, reviewers and the lesson writer only; set provider to "claude" for ${role}`;
 
 // Optional, not defaulted: a config written in code (`factory init`) stays valid without naming a provider.
 const claudeSettings = z.object({
@@ -66,7 +66,7 @@ export const configSchema = z.object({
     /** Bash permission rules the builder may use, e.g. "Bash(flutter test:*)". Everything else is denied. */
     allowedBash: z.array(z.string()),
   }),
-  specWriter: claudeSettings,
+  specWriter: readOnlyRoleSettings,
   reviewers: z.object({
     security: readOnlyRoleSettings,
     ux: readOnlyRoleSettings,
@@ -108,11 +108,11 @@ export async function loadConfig(path: string): Promise<FactoryConfig> {
 }
 
 /**
- * Refuses a non-Claude provider on a writing role with one plain message, before the schema reports less useful
+ * Refuses a non-Claude provider on the builder with one plain message, before the schema reports less useful
  * errors about the same settings (a model it would otherwise require, for example). The schema accepts only claude there.
  */
 function refuseCodexWriters(raw: unknown): void {
-  for (const role of ["builder", "specWriter"] as const) {
+  for (const role of ["builder"] as const) {
     const provider = (raw as Record<string, { provider?: unknown } | undefined> | null)?.[role]?.provider;
     // A plain Error, not ProviderSettingsRefused: `poll` stops here as it always did, instead of skipping the project.
     if (provider === "codex") throw new Error(writerOnlyClaude(role));
@@ -121,8 +121,9 @@ function refuseCodexWriters(raw: unknown): void {
 
 /** Refuses `maxTurns` on a role that runs on codex, which has no such limit, naming the role and the fix. */
 function refuseCodexMaxTurns(raw: unknown): void {
-  const root = raw as { reviewers?: Record<string, unknown>; memory?: { lessonWriter?: unknown } } | null;
+  const root = raw as { specWriter?: unknown; reviewers?: Record<string, unknown>; memory?: { lessonWriter?: unknown } } | null;
   const roles: [string, unknown][] = [
+    ["specWriter", root?.specWriter],
     ...Object.entries(root?.reviewers ?? {}).map(([lens, settings]): [string, unknown] => [`reviewers.${lens}`, settings]),
     ["memory.lessonWriter", root?.memory?.lessonWriter],
   ];
