@@ -166,3 +166,8 @@ export async function initProject(
   await writeFile(path, `${JSON.stringify(config, null, 2)}\n`);
   return { path, created: true, stack };
 }
+
+/** `.factory/project.json` for a freshly scaffolded project: the same builder `factory init` uses; `delivery` stays absent. */
+export const projectConfigBuilder: { render(dir: string, githubRepo: string): string } = {
+  render: (dir, githubRepo) => `${JSON.stringify(buildProjectConfig(dir, { githubRepo, baseBranch: "main" }).config, null, 2)}\n`,
+};
