@@ -133,16 +133,6 @@ const TERM_GRACE_MS = 2_000;
 /** On Windows: how long `taskkill` gets before the direct child is killed instead. */
 const TASKKILL_TIMEOUT_MS = 3_000;
 
-/**
- * An absolute path to `file` in the Windows System32 folder, never a bare name: Node resolves a bare program name by
- * looking in the current folder first, so a planted copy there could run. The Windows folder is `SystemRoot`, else
- * `windir`, taken only when absolute, else `C:\Windows`.
- */
-export function windowsSystem32Path(file: string, env: NodeJS.ProcessEnv): string {
-  const root = [env.SystemRoot, env.windir].find((value) => value !== undefined && win32.isAbsolute(value)) ?? "C:\\Windows";
-  return win32.join(root, "System32", file);
-}
-
 /** The part of a child process the killer needs. */
 export interface KillableChild {
   kill(signal?: NodeJS.Signals): boolean;
