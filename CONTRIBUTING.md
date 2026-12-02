@@ -33,6 +33,33 @@ Thanks for helping. A few rules keep the factory safe and the repo clean.
 - **Trusted policy.** `PR policy` always runs the script from `main` (`pull_request_target`), never from the PR, so a PR
   cannot change the rules it is judged by. A change to the policy takes effect once it is merged.
 
+## Releases
+
+A release is a tag `v<version>`, a GitHub release whose body is `release-notes/v<version>.md`, and the same version in
+`package.json`. Only maintainers release, and `main` still changes only through a pull request:
+
+1. On an up-to-date, clean `main`, branch (for example `chore/release`) and run `npm run release:prepare`. Add
+   `-- --dry-run` first to see the version and the notes without writing anything.
+2. It reads the Conventional Commits since the last `v*` tag (all history for the first release), skipping merge
+   commits and counting the commits they brought. `feat` bumps minor, `fix` and a `revert` of an earlier release
+   bump patch, and a breaking change (`!` or a `BREAKING CHANGE:` footer) bumps major. While the major version is 0, a
+   breaking change bumps minor instead, so 1.0.0 is a deliberate step: `npm run release:prepare -- --version 1.0.0`.
+   It refuses on a dirty tree, when nothing is releasable (only `docs`, `chore`, `test`...), or when
+   `package.json` and the last tag disagree.
+3. It writes the version to `package.json` and `package-lock.json` (root fields only) and the notes to
+   `release-notes/v<version>.md`, grouped as Breaking changes, Features, Fixes and Other, with PR and issue links.
+   Edit the notes by hand if you want; they are the release body.
+4. Open a PR titled `chore(release): v<version>`. The notes and version files are docs and config, so they do not count
+   toward the size budget. After review and the required checks, merge it.
+5. The `Release` workflow (`.github/workflows/release.yml`) runs on the push to `main`. When `package.json`'s version
+   has no tag yet it creates the tag on that commit and the GitHub release with the notes file; otherwise it does
+   nothing. It needs no secret beyond the default `GITHUB_TOKEN`, and only that one job has `contents: write`.
+
+Only someone who can merge to `main` can cause a release. `workflow_dispatch` re-runs a release that failed half way
+(for example a missing notes file); GitHub only lets users with write access to the repository start it, it refuses to
+run from any branch but `main`, and it can only release what `main` already contains. An existing tag is never moved
+or overwritten.
+
 ## Labels
 
 The catalog lives in `.github/labels.json`. Apply it after changing it (it creates or updates, never deletes):

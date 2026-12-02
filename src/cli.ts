@@ -18,6 +18,7 @@ import { startDashboard } from "./dashboard/server.ts";
 const USAGE = `AI Factory v0
 
 Usage:
+  factory --version | -v                      Print the installed factory version.
   factory run --issue <number> [--dry-run]    Process one GitHub issue end to end.
   factory run --text "<request>" [--dry-run]  Process a change written in plain text; ends in a PR that quotes it.
   factory run --task-file <file.md>           Process a local task (implies --dry-run). First "# " heading is the title.
@@ -41,9 +42,9 @@ Usage:
   factory setup uninstall [--agent a,b] [--dry-run]  Remove only our content from the agents that have the harness;
                                               keeps permission rules and lists the files you modified.
                                               Removes the launcher when no agent keeps the harness.
-  factory setup doctor [--agent a,b] [--json]  Read-only health check: Node, dependencies, each agent up to date,
-                                              memory store, memory MCP in Claude Code, the factory launcher on PATH,
-                                              git/gh/codegraph. Exit 1 on fail.
+  factory setup doctor [--agent a,b] [--json]  Read-only health check: factory version, Node, dependencies,
+                                              each agent up to date, memory store, memory MCP in Claude Code, the
+                                              factory launcher on PATH, git/gh/codegraph. Exit 1 on fail.
   factory setup restore <backup id>           Undo a setup install, sync or uninstall from its backup.
   factory update [--check]                    Update this factory checkout: on a clean main, git pull --ff-only, npm ci
                                               (only when package.json or the lockfile changed), then setup sync.
@@ -111,6 +112,7 @@ const OPTIONS = {
   check: { type: "boolean", default: false },
   "no-dashboard": { type: "boolean", default: false },
   help: { type: "boolean", short: "h" },
+  version: { type: "boolean", short: "v" },
 } as const satisfies NonNullable<ParseArgsConfig["options"]>;
 
 /**
@@ -125,6 +127,17 @@ function unsupportedOptions(values: Record<string, unknown>, allowed: readonly s
 async function main(): Promise<number> {
   const { values, positionals } = parseArgs({ allowPositionals: true, options: OPTIONS });
   const command = positionals[0];
+  if (values.version) {
+    const { readFactoryVersion } = await import("./harness/doctor.ts");
+    const { HARNESS_DIR } = await import("./harness/rules.ts");
+    const version = await readFactoryVersion(resolve(HARNESS_DIR, ".."));
+    if (!version) {
+      console.error("Cannot read the version from package.json.");
+      return 1;
+    }
+    console.log(version);
+    return 0;
+  }
   if (values.help || !command) {
     console.log(USAGE);
     return command ? 0 : 1;

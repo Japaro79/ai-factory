@@ -1,0 +1,54 @@
+name: Release
+
+# Publishes a release when main carries a version that has no tag yet. A maintainer prepares that version with
+# `npm run release:prepare` and merges it through a normal pull request (see CONTRIBUTING.md), so only someone who
+# can merge to main can cause a release. workflow_dispatch exists to re-run a release that failed half way; GitHub
+# only lets users with write access start it, and it can only release what main already contains.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: release
+  # Never cancel a release that is publishing.
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: release
+    # A manual run from another branch must not tag that branch.
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          persist-credentials: false
+      - name: Tag and publish when the version is new
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          version="$(node -p "require('./package.json').version")"
+          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "package.json version '$version' is not MAJOR.MINOR.PATCH."
+            exit 1
+          fi
+          tag="v${version}"
+          # Idempotence guard: a tag that exists is never touched, so a re-run or an ordinary push does nothing.
+          if gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${tag}" >/dev/null 2>&1; then
+            echo "Tag ${tag} already exists: nothing to release."
+            exit 0
+          fi
+          notes="release-notes/${tag}.md"
+          if [ ! -f "$notes" ]; then
+            echo "Missing ${notes}: run npm run release:prepare and merge its files."
+            exit 1
+          fi
+          # Creates the tag on this commit and the release together; it fails, never overwrites, if either exists.
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$tag" --notes-file "$notes"

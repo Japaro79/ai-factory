@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { access } from "node:fs/promises";
+import { access, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
@@ -36,6 +36,16 @@ export interface DoctorRun {
   json: boolean;
   out: (line: string) => void;
   err: (line: string) => void;
+}
+
+/** The version in `<factoryHome>/package.json`, or undefined when it cannot be read. */
+export async function readFactoryVersion(factoryHome: string): Promise<string | undefined> {
+  try {
+    const { version } = JSON.parse(await readFile(join(factoryHome, "package.json"), "utf8")) as { version?: unknown };
+    return typeof version === "string" && version ? version : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 const MIN_NODE = [22, 13] as const;
@@ -124,11 +134,13 @@ export async function runDoctor(run: DoctorRun): Promise<number> {
   checks.push(await memoryCheck(run.notesFile));
   checks.push(await toolCheck("git", true, run), await toolCheck("gh", false, run), await toolCheck("codegraph", false, run));
 
+  const version = await readFactoryVersion(run.factoryHome);
   const failed = checks.filter((c) => c.status === "fail").length;
   const warnings = checks.filter((c) => c.status === "warn").length;
   if (run.json) {
-    run.out(JSON.stringify({ checks, failed, warnings }, null, 2));
+    run.out(JSON.stringify({ ...(version ? { version } : {}), checks, failed, warnings }, null, 2));
   } else {
+    if (version) run.out(`version ${version}`);
     for (const c of checks) run.out(`${c.status.padEnd(6)}${c.name.padEnd(13)}${c.detail}`);
     run.out(`${failed} failed, ${warnings} warning(s).`);
   }
