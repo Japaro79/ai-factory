@@ -88,6 +88,21 @@ export function pathEntryFolders(raw: string, platform: NodeJS.Platform): string
 }
 
 /**
+ * An absolute path to `file` in the Windows System32 folder, never a bare name: Node resolves a bare program name by
+ * looking in the current folder first, so a planted copy there could run. The Windows folder is `SystemRoot`, else
+ * `windir`, taken only when fully qualified (a drive-rooted `\x` follows the current drive), else `C:\Windows`.
+ */
+export function windowsSystem32Path(file: string, env: NodeJS.ProcessEnv): string {
+  const root = [env.SystemRoot, env.windir].find((value) => value !== undefined && isFullyQualifiedWindowsPath(value)) ?? "C:\\Windows";
+  return win32.join(root, "System32", file);
+}
+
+/** The command interpreter to start for a `.cmd` or `.bat`: a fully qualified `ComSpec`, else the System32 `cmd.exe`. */
+export function cmdExePath(env: NodeJS.ProcessEnv): string {
+  return env.ComSpec !== undefined && isFullyQualifiedWindowsPath(env.ComSpec) ? env.ComSpec : windowsSystem32Path("cmd.exe", env);
+}
+
+/**
  * How to start `command` without a shell. Elsewhere than Windows that is the command itself. On Windows `claude` or
  * `codex` is often an npm `.cmd` shim, which execFile cannot start without a shell (Node refuses since CVE-2024-27980).
  * So it resolves the real file with `resolveOnPath` (absolute PATH folders only, never the current folder) and starts
@@ -102,7 +117,7 @@ async function startLine(command: string, args: string[]): Promise<{ file: strin
   if (!file) throw new Error(`${command} not found as an .exe, .cmd or .bat on PATH`);
   if (extname(file).toLowerCase() === ".exe") return { file, args, verbatim: false };
   const line = [file, ...args].map(cmdQuote).join(" ");
-  return { file: process.env.ComSpec ?? "cmd.exe", args: ["/d", "/v:off", "/s", "/c", `"${line}"`], verbatim: true };
+  return { file: cmdExePath(process.env), args: ["/d", "/v:off", "/s", "/c", `"${line}"`], verbatim: true };
 }
 
 /** The default runner: execFile, never a shell string, started as `startLine` describes. */
