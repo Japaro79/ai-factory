@@ -2,7 +2,7 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { render } from "ink";
 import { DEFAULT_NOTES_FILE } from "../adapters/notes.ts";
-import { FACTORY_HOME } from "../adapters/projectRegistry.ts";
+import { FACTORY_HOME, ProjectRegistry } from "../adapters/projectRegistry.ts";
 import { Backups } from "../harness/backups.ts";
 import { runCommand } from "../harness/claudeMcp.ts";
 import { commandOnPath } from "../harness/doctor.ts";
@@ -24,6 +24,8 @@ export async function configCommand(): Promise<number> {
     nodeVersion: process.version,
     hasCommand: commandOnPath,
     runCommand,
+    projects: new ProjectRegistry(),
+    cwd: process.cwd(),
     launcher: { env: process.env, platform: process.platform },
   };
   const app = render(<ConfigApp actions={bindActions(env)} />);
