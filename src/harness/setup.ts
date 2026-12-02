@@ -60,6 +60,16 @@ export async function setupAgents(run: SetupRun): Promise<number> {
     run.err(unknownPreset(run.preset));
     return 1;
   }
+  if (isPreset(run.preset) && run.agentList) {
+    // The preset is one setting for every agent, so naming agents cannot scope it: refuse a change, before any write.
+    const stored = await storedPreset(settingsFileOf(run)).catch(() => undefined);
+    if (stored !== run.preset) {
+      run.err(
+        `--preset applies to every agent, so it cannot be combined with --agent when it would change the stored preset (${stored ?? "unreadable"}). Run factory setup install --preset ${run.preset} without --agent.`,
+      );
+      return 1;
+    }
+  }
   const requested = run.agentList ? run.agentList.split(",").map((a) => a.trim()) : [...AGENTS];
   const unknown = requested.filter((a) => !(AGENTS as readonly string[]).includes(a));
   if (unknown.length) {
@@ -131,8 +141,11 @@ export async function setupAgents(run: SetupRun): Promise<number> {
       }
     } catch (error) {
       // One agent's unreadable config never blocks the others; nothing is written for this one.
-      const what = removed ? "stopped after removing what the preset leaves out" : "skipped, nothing changed";
-      run.err(`${agent}: ${what}: ${error instanceof Error ? error.message : error}`);
+      const reason = error instanceof Error ? error.message : error;
+      if (error instanceof PartialRemoval) {
+        // Files are already gone: the backup id is the way back.
+        run.err(`${agent}: stopped after removing what the preset leaves out: ${reason}, backup ${error.backupId} (undo: factory setup restore ${error.backupId})`);
+      } else run.err(`${agent}: ${removed ? "stopped after removing what the preset leaves out" : "skipped, nothing changed"}: ${reason}`);
       failed++;
       continue;
     }
@@ -181,22 +194,45 @@ export const styleOnlyOnInstall = (action: string) => `setup ${action} does not 
 
 const settingsFileOf = (run: SetupRun) => run.planOptions?.settingsFile ?? DEFAULT_SETTINGS_FILE;
 
-/**
- * Stores one setting (the style or the preset) in harness.json, keeping every other key; backed up like any setup write.
- * A dry run only says what it would store.
- */
+/** Stores one setting (the style or the preset) in harness.json, keeping every other key. */
 async function storeSetting(run: SetupRun, key: "style" | "preset", value: string): Promise<void> {
-  const file = settingsFileOf(run);
-  const writes = await jsonWrite(file, (settings) => ({ ...settings, [key]: value }));
-  if (!writes.length) return;
-  if (run.dryRun) {
-    run.out(`${key}: would store ${value} in ${file}`);
-    return;
+  await storeHarnessSetting({ file: settingsFileOf(run), backups: run.backups, dryRun: run.dryRun, out: run.out }, key, value, (settings) => ({
+    ...settings,
+    [key]: value,
+  }));
+}
+
+/** Where a harness.json change goes and how it reports: setup's --style and --preset, and the config UI's model editor. */
+export interface HarnessSettingTarget {
+  file: string;
+  backups: Backups;
+  dryRun: boolean;
+  out: (line: string) => void;
+}
+
+/**
+ * The one writer of harness.json: merges a change into it, keeping every other key, backed up like any setup write, and
+ * prints the restore line. A dry run only says what it would store. Returns whether the file changes (or would change);
+ * a file that is not plain JSON is refused before anything is written.
+ */
+export async function storeHarnessSetting(
+  target: HarnessSettingTarget,
+  key: string,
+  value: string,
+  merge: (settings: Record<string, any>) => Record<string, any>,
+): Promise<boolean> {
+  const { file } = target;
+  const writes = await jsonWrite(file, merge);
+  if (!writes.length) return false;
+  if (target.dryRun) {
+    target.out(`${key}: would store ${value} in ${file}`);
+    return true;
   }
-  const backupId = await run.backups.snapshot([file], `harness ${key}`);
+  const backupId = await target.backups.snapshot([file], `harness ${key}`);
   await mkdir(dirname(file), { recursive: true });
   await writeFile(file, writes[0]!.content!);
-  run.out(`${key}: ${value} stored in ${file}, backup ${backupId} (undo: factory setup restore ${backupId})`);
+  target.out(`${key}: ${value} stored in ${file}, backup ${backupId} (undo: factory setup restore ${backupId})`);
+  return true;
 }
 
 /**
@@ -210,6 +246,15 @@ async function planDropped(run: SetupRun, agent: AgentId, options: SetupRun["pla
   return { ...(await planRemoval(agent, run.home, options ?? {}, drop)), preset };
 }
 
+/** A removal that failed after its backup was taken, so some files may already be gone. */
+class PartialRemoval extends Error {
+  readonly backupId: string;
+  constructor(backupId: string, message: string) {
+    super(message);
+    this.backupId = backupId;
+  }
+}
+
 /** Lists (dry run) or applies the removal, backed up first like every setup write. Returns whether anything changed. */
 async function applyRemoval(run: SetupRun, agent: AgentId, removal: UninstallPlan & { preset: Preset }): Promise<boolean> {
   const { writes } = removal.plan;
@@ -218,7 +263,21 @@ async function applyRemoval(run: SetupRun, agent: AgentId, removal: UninstallPla
     for (const w of writes) run.out(`${agent}: would remove ${w.content === null ? "" : "entries from "}${w.path}`);
     return false;
   }
-  const { backupId, changed } = await applyPlan(removal.plan, run.backups);
+  // applyPlan takes the snapshot before its first write; remember the id so a failure partway can still name it.
+  let taken: string | undefined;
+  const recorder = Object.create(run.backups, {
+    snapshot: {
+      value: async (...args: Parameters<Backups["snapshot"]>) => (taken = await run.backups.snapshot(...args)),
+    },
+  }) as Backups;
+  let applied: Awaited<ReturnType<typeof applyPlan>>;
+  try {
+    applied = await applyPlan(removal.plan, recorder);
+  } catch (error) {
+    if (taken === undefined) throw error;
+    throw new PartialRemoval(taken, error instanceof Error ? error.message : String(error));
+  }
+  const { backupId, changed } = applied;
   await pruneEmptyFolders(agent, run.home, writes.filter((w) => w.content === null).map((w) => w.path));
   run.out(
     `${agent}: preset ${removal.preset} removed what it leaves out, ${changed.length} file(s) changed, backup ${backupId} (undo: factory setup restore ${backupId})`,

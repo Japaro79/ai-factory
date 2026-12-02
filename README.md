@@ -45,6 +45,21 @@ Design rules:
 - Only when a role runs on Codex: the [Codex CLI](https://github.com/openai/codex) on your `PATH`, logged in (`codex login`)
 - The toolchain of each project you point it at (Flutter, Go, …) on your `PATH`
 
+## Install
+
+From the npm registry (no clone; Node 22.13 or newer):
+
+```bash
+npm i -g @japaro79/ai-factory      # or: pnpm add -g @japaro79/ai-factory / bun add -g @japaro79/ai-factory
+factory setup install --dry-run    # see what it would change, then run it without --dry-run
+npx @japaro79/ai-factory --help    # or run it once, with nothing installed
+```
+
+An npm install updates with `npm i -g @japaro79/ai-factory@latest`; `factory update` only prints that command and
+changes nothing. After an upgrade through npm, pnpm, bun or npx, run `factory setup sync` to refresh the files the
+harness installed. The package holds the compiled code and the harness assets; the examples below start from a clone
+instead, which is how you work on the factory itself.
+
 ## Quick start
 
 ```bash
@@ -165,13 +180,13 @@ and the shared memory.
 factory setup install --dry-run     # see every file it would change
 factory setup install               # install for all four agents (or --agent claude-code,codex)
 factory setup install --style neutral  # response style: mentor (default), neutral or none; sync keeps it
-factory setup install --preset minimal  # full (default), rules (blocks, style, memory MCP) or minimal (memory only)
+factory setup install --preset minimal  # full (default), rules (blocks, style, memory MCP) or minimal (memory only); not with --agent unless it equals the stored one
 factory setup sync                  # after pulling: refresh only the agents already set up (install and sync also put `factory` on PATH)
 factory setup uninstall --dry-run   # see what removing the harness would change (or --agent codex)
 factory setup uninstall             # remove only our content; files you modified are kept and listed
 factory setup doctor                # read-only health check of the setup (exit 1 on a failure)
-factory setup restore <backup id>   # undo one install, sync or uninstall
-factory config                      # terminal UI: agents (install, sync, uninstall, dry run first) and health
+factory setup restore <backup id>   # undo one install, sync or uninstall; one id per run, so run it once per id printed
+factory config                      # terminal UI: agents (install, sync, uninstall, dry run first), models, Checkpoint, projects and health
 factory update --check              # read-only: how many commits this checkout is behind origin/main
 factory update                      # on a clean main: git pull --ff-only, npm ci if deps changed, setup sync
 ```
@@ -195,7 +210,11 @@ outcome (`approved` and sealed, `correction_required` or `needs_decision`). A ch
 `capture --confirm`) work the same way. Add `--criteria <file>` to `review` with a few acceptance criteria, one per
 line (for example the `S#` lines of a feature document; at most 12 lines and 4 KB): every reviewer then answers each
 one with met, not met or unproven, and an unmet criterion blocks approval. Every Checkpoint seal (an approved review or correction) keeps a receipt;
-`factory check receipt [<identity or prefix>] [--json]` shows what it covered, the latest one without an id. See
+`factory check receipt [<identity or prefix>] [--json]` shows what it covered, the latest one without an id.
+Each worktree keeps its own review in progress under the git directory, guarded by a lock that waits for a running
+command and is taken over only when abandoned. A review or correction an older version left in the shared
+`factory-check/pending.json` or `open.json` is not read or migrated (it names no worktree): the "no review waiting"
+message says so, and you run `factory check review` again and delete those files. See
 [harness/README.md](harness/README.md) for everything it installs.
 
 ## Where your data lives
@@ -295,6 +314,7 @@ takes one round and a few minutes.
 ## Development
 
 ```bash
+npm run build                         # compile src/ to dist/ (what the npm package runs; `npm pack` does it too)
 npm test                              # unit, adapter (real git, no network) and repo-hygiene tests
 npm run typecheck
 npx tsx scripts/sdk-smoke.ts          # one cheap real reviewer call
