@@ -1,9 +1,17 @@
 name: Publish to npm
 
+# A release made by another workflow with GITHUB_TOKEN does not start "release: published" (GitHub does not chain
+# workflows from that token), so a release created automatically is published by running this workflow by hand with
+# its tag. A release created by a person starts it on its own.
 on:
   release:
     types: [published]
   workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to publish, for example v0.1.0 (must be v plus the version in package.json, on main)"
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -16,16 +24,31 @@ jobs:
       contents: read
       # Lets npm sign the package with a provenance statement (--provenance).
       id-token: write
+    env:
+      TAG: ${{ inputs.tag || github.event.release.tag_name }}
     steps:
-      - name: Checkout
+      - name: Checkout the tag
         uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
         with:
+          ref: ${{ inputs.tag || github.event.release.tag_name }}
+          fetch-depth: 0
           persist-credentials: false
+      - name: Check the tag
+        run: |
+          version=$(node -p "require('./package.json').version")
+          if [ "$TAG" != "v$version" ]; then
+            echo "::error::Tag $TAG does not match package.json version $version (expected v$version)."
+            exit 1
+          fi
+          git fetch --quiet origin main
+          if ! git merge-base --is-ancestor HEAD origin/main; then
+            echo "::error::The commit of $TAG is not on main; publish only releases cut from main."
+            exit 1
+          fi
       - name: Set up Node
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24
-          cache: npm
           registry-url: https://registry.npmjs.org
       - name: Check the npm token
         env:

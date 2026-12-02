@@ -14,7 +14,10 @@ const SKIP = new Set([SELF, "package-lock.json"]);
 const BLOCKED_WORDS = [["ha", "shi"], ["Ja", "paro79"], ["pa", "jar"]].map((p) => p.join(""));
 // The npm package name and its repository URL are public identifiers on purpose (they contain the owner's account
 // name); only these exact strings are exempt, so any other mention of the name still fails.
-const PUBLIC_IDS = ["@japaro79/ai-factory", "github.com/Japaro79/ai-factory"];
+// A name that continues (ai-factory-x, ai-factory2) is a different identifier and stays blocked.
+const PUBLIC_IDS = /@japaro79\/ai-factory(?![\w-])|github\.com\/Japaro79\/ai-factory(?![\w-])/g;
+const withoutPublicIds = (line: string) => line.replace(PUBLIC_IDS, "");
+const leaksIn = (line: string) => RULES.filter((rule) => rule.pattern.test(withoutPublicIds(line))).map((rule) => rule.name);
 const RULES: Array<{ name: string; pattern: RegExp }> = [
   { name: "absolute Windows user/documents path", pattern: /\b[A-Z]:[\\/](?:Users|Documentos|Documents)\b/i },
   // Placeholder users such as /home/user/ are fine; a real one is not.
@@ -33,6 +36,14 @@ function trackedFiles(): string[] {
 }
 
 describe("public repo hygiene", () => {
+  it("exempts only the exact package name and repository URL", () => {
+    expect(leaksIn("npm i -g @japaro79/ai-factory@latest")).toEqual([]);
+    expect(leaksIn("https://github.com/Japaro79/ai-factory.git")).toEqual([]);
+    expect(leaksIn("@japaro79/ai-factory-x")).not.toEqual([]);
+    expect(leaksIn("@japaro79/other")).not.toEqual([]);
+    expect(leaksIn("github.com/Japaro79/ai-factory2")).not.toEqual([]);
+  });
+
   it("contains no personal paths, user names, emails or private project names", () => {
     const leaks: string[] = [];
     for (const file of trackedFiles()) {
@@ -43,8 +54,7 @@ describe("public repo hygiene", () => {
         continue; // deleted in the working tree
       }
       text.split(/\r?\n/).forEach((raw, i) => {
-        const line = PUBLIC_IDS.reduce((l, id) => l.split(id).join(""), raw);
-        for (const rule of RULES) if (rule.pattern.test(line)) leaks.push(`${file}:${i + 1} ${rule.name}: ${line.trim().slice(0, 100)}`);
+        for (const name of leaksIn(raw)) leaks.push(`${file}:${i + 1} ${name}: ${raw.trim().slice(0, 100)}`);
       });
     }
     expect(leaks).toEqual([]);

@@ -72,8 +72,9 @@ The PR template asks for a Risk line: `Risk: none` or `Risk: item N (reason)`. A
 
 ## Publishing (maintainer)
 
-The package is `@japaro79/ai-factory`; `.github/workflows/publish.yml` publishes it when a GitHub release is published
-(or when run by hand). It never runs on a pull request. One-time setup by the owner of the npm account:
+The package is `@japaro79/ai-factory`; `.github/workflows/publish.yml` publishes it when a person publishes a GitHub
+release, or when you run it by hand with a tag (a release created by another workflow with `GITHUB_TOKEN` does not
+start it, so run it by hand then). It never runs on a pull request. One-time setup by the owner of the npm account:
 
 1. Create the npm scope: sign in to npmjs.com and create the user or organization whose name is the scope of the package
    name in `package.json` (the scope of a personal account is its user name).
@@ -81,13 +82,17 @@ The package is `@japaro79/ai-factory`; `.github/workflows/publish.yml` publishes
    this package). Automation tokens skip the one-time password, which a workflow cannot enter.
 3. Add it as the repository secret `NPM_TOKEN` (Settings > Secrets and variables > Actions > New repository secret).
    Without it the workflow stops at its first step with a clear error.
-4. Publish a release (Releases > Draft a new release, with a tag such as `v0.1.0` that matches `version` in
-   `package.json`; bump it first, npm refuses to publish the same version twice). The workflow runs `npm ci`,
-   `typecheck` and the tests, then `npm publish --provenance --access public`.
+4. Publish a release (Releases > Draft a new release, with a tag `v<version>` such as `v0.1.0`, cut from main; bump
+   `version` in `package.json` first, npm refuses to publish the same version twice). If the release was created by
+   a workflow, run **Publish to npm** from the Actions tab and enter the tag. Either way the job checks out the tag,
+   refuses unless it equals `v` plus the `package.json` version and its commit is on main, then runs `npm ci`,
+   `typecheck` and the tests, and `npm publish --provenance --access public`.
 
 Check a release locally without publishing: `npm pack` builds `dist/` and writes the tarball; list it with `tar -tzf`,
 or install it into a throwaway folder with `npm install -g <tarball> --prefix <temp dir>`. `test/package/npm.test.ts`
-does this with temp `HOME`, `APPDATA`, `XDG_*` and npm cache.
+does this with temp `HOME`, `APPDATA`, `XDG_*` and npm cache. The pack-contents tests run with every `npm test`
+(offline). The install tests download the dependencies from the registry (a few hundred MB), so they run only with
+`FACTORY_NPM_E2E=1 npx vitest run test/package`; run them before a release.
 
 ## No personal data
 

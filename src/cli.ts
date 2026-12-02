@@ -1,5 +1,4 @@
 #!/usr/bin/env -S npx tsx
-import { existsSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -476,13 +475,12 @@ async function setupCommand(
 
 /** `factory update [--check]`: fast-forward this checkout to origin/main, reinstall changed dependencies, resync. */
 async function updateCommand(check: boolean): Promise<number> {
-  const { realExec, runUpdate } = await import("./harness/update.ts");
+  const { isNpmInstall, realExec, runUpdate } = await import("./harness/update.ts");
   const { HARNESS_DIR } = await import("./harness/rules.ts");
-  const { isPackagedHome } = await import("./harness/install.ts");
   const exec = (cmd: string, args: string[], cwd: string) => realExec(cmd, args, cwd);
   const factoryHome = resolve(HARNESS_DIR, "..");
   // An npm install has no .git: there is nothing to pull, so update only names the npm command.
-  const npmInstall = isPackagedHome(factoryHome) && !existsSync(join(factoryHome, ".git"));
+  const npmInstall = isNpmInstall(factoryHome);
   return runUpdate({ factoryHome, npmInstall, execPath: process.execPath, check, exec, out: console.log, err: console.error });
 }
 

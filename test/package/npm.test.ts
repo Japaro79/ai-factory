@@ -49,33 +49,27 @@ function isolatedEnv(base: string): NodeJS.ProcessEnv {
     npm_config_update_notifier: "false",
     npm_config_audit: "false",
     npm_config_fund: "false",
+    // A missing or slow registry fails in about a minute instead of hanging.
+    npm_config_fetch_timeout: "30000",
+    npm_config_fetch_retries: "1",
+    npm_config_fetch_retry_maxtimeout: "10000",
   };
 }
 
 const npm = (args: string[]) => run(process.execPath, [NPM!, ...args], { cwd: REPO, env, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
 
-describe.skipIf(!NPM)("the npm package", () => {
+const E2E = process.env.FACTORY_NPM_E2E === "1";
+
+// Offline: builds dist/ and asks npm what it would pack. No registry is contacted.
+describe.skipIf(!NPM)("the npm package contents", () => {
   beforeAll(async () => {
     scratch = await mkdtemp(join(tmpdir(), "factory-npm-"));
     env = isolatedEnv(scratch);
-    prefix = join(scratch, "prefix");
-    await Promise.all([mkdir(env.TMPDIR!, { recursive: true }), mkdir(env.HOME!, { recursive: true }), mkdir(prefix, { recursive: true })]);
+    await Promise.all([mkdir(env.TMPDIR!, { recursive: true }), mkdir(env.HOME!, { recursive: true })]);
     await run(process.execPath, [join(REPO, "scripts", "build.mjs")], { cwd: REPO, env, encoding: "utf8" });
     const dry = await npm(["pack", "--dry-run", "--json", "--ignore-scripts"]);
     packFiles = (JSON.parse(dry.stdout)[0].files as { path: string }[]).map((f) => f.path.replace(/\\/g, "/"));
-    const packed = await npm(["pack", "--json", "--ignore-scripts", "--pack-destination", scratch]);
-    tarball = join(scratch, JSON.parse(packed.stdout)[0].filename as string);
-    await npm(["install", "-g", tarball, "--prefix", prefix, "--ignore-scripts"]);
-  }, 600_000);
-
-  afterAll(() => {
-    // The scratch folder stays on purpose, so a failure can be inspected.
-    if (scratch) console.info(`npm package scratch: ${scratch}`);
-  });
-
-  const installed = () => join(prefix, process.platform === "win32" ? "" : "lib", "node_modules", ...PKG.split("/"));
-  const shim = () => join(prefix, process.platform === "win32" ? "factory.cmd" : join("bin", "factory"));
-  const factory = (...args: string[]) => spawnSync(process.execPath, [join(installed(), "dist", "cli.js"), ...args], { env, encoding: "utf8", timeout: 120_000 });
+  }, 120_000);
 
   it("is named @japaro79/ai-factory, public, with a node shebang bin", async () => {
     const pkg = JSON.parse(await readFile(join(REPO, "package.json"), "utf8"));
@@ -101,6 +95,28 @@ describe.skipIf(!NPM)("the npm package", () => {
     );
     expect(bad).toEqual([]);
   });
+
+});
+
+// Online: installs the tarball and its dependencies from the registry (about 200 MB), so it runs only on request:
+//   FACTORY_NPM_E2E=1 npx vitest run test/package
+describe.skipIf(!NPM || !E2E)("the installed npm package", () => {
+  beforeAll(async () => {
+    prefix = join(scratch, "prefix");
+    await mkdir(prefix, { recursive: true });
+    const packed = await npm(["pack", "--json", "--ignore-scripts", "--pack-destination", scratch]);
+    tarball = join(scratch, JSON.parse(packed.stdout)[0].filename as string);
+    await npm(["install", "-g", tarball, "--prefix", prefix, "--ignore-scripts"]);
+  }, 300_000);
+
+  afterAll(() => {
+    // The scratch folder stays on purpose, so a failure can be inspected.
+    if (scratch) console.info(`npm package scratch: ${scratch}`);
+  });
+
+  const installed = () => join(prefix, process.platform === "win32" ? "" : "lib", "node_modules", ...PKG.split("/"));
+  const shim = () => join(prefix, process.platform === "win32" ? "factory.cmd" : join("bin", "factory"));
+  const factory = (...args: string[]) => spawnSync(process.execPath, [join(installed(), "dist", "cli.js"), ...args], { env, encoding: "utf8", timeout: 120_000 });
 
   it("installs a factory shim and the package, with no src/", async () => {
     expect(existsSync(shim())).toBe(true);
@@ -150,9 +166,9 @@ describe.skipIf(!NPM)("the npm package", () => {
       env: { ...env, PATH: [dirname(process.execPath), env.PATH ?? ""].join(delimiter) },
       encoding: "utf8",
       maxBuffer: 64 * 1024 * 1024,
-      timeout: 500_000,
+      timeout: 280_000,
     });
     expect(r.stdout).toContain("Usage:");
     expect(r.status).toBe(1);
-  }, 600_000);
+  }, 300_000);
 });

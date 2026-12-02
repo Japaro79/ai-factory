@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { factoryCommand, isPackagedHome } from "../../src/harness/install.ts";
 import { launcherFiles } from "../../src/harness/launcher.ts";
 import { runDoctor } from "../../src/harness/doctor.ts";
-import { runUpdate, UPDATE_COMMAND, type ExecResult } from "../../src/harness/update.ts";
+import { isNpmInstall, runUpdate, UPDATE_COMMAND, type ExecResult } from "../../src/harness/update.ts";
 
 let root: string;
 beforeEach(async () => {
@@ -136,11 +136,29 @@ describe("factory update of an npm install", () => {
     expect(out.join("\n")).toContain(UPDATE_COMMAND);
   });
 
+  it("names the pnpm and bun equivalents in one line", async () => {
+    const { run, out } = fake();
+    await runUpdate(run);
+    const text = out.join("\n");
+    expect(text).toContain("pnpm add -g @japaro79/ai-factory@latest");
+    expect(text).toContain("bun add -g @japaro79/ai-factory@latest");
+    expect(text.split("\n").filter((l) => l.includes("pnpm"))).toHaveLength(1);
+  });
+
   it("does the same for --check", async () => {
     const { run, calls, out } = fake();
     expect(await runUpdate({ ...run, check: true })).toBe(0);
     expect(calls).toEqual([]);
     expect(out.join("\n")).toContain(UPDATE_COMMAND);
+  });
+
+  it("takes the npm path only for a package with no .git", async () => {
+    const home = await packagedHome();
+    expect(isNpmInstall(home)).toBe(true);
+    // A packaged-looking folder that is a git checkout (a local build of dist/ without src/) keeps the git path.
+    await mkdir(join(home, ".git"));
+    expect(isNpmInstall(home)).toBe(false);
+    expect(isNpmInstall(await checkoutHome(true))).toBe(false);
   });
 
   it("leaves a git checkout alone: it still fetches first", async () => {

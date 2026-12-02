@@ -56,7 +56,8 @@ npx @japaro79/ai-factory --help    # or run it once, with nothing installed
 ```
 
 An npm install updates with `npm i -g @japaro79/ai-factory@latest`; `factory update` only prints that command and
-changes nothing. The package holds the compiled code and the harness assets; the examples below start from a clone
+changes nothing. After an upgrade through npm, pnpm, bun or npx, run `factory setup sync` to refresh the files the
+harness installed. The package holds the compiled code and the harness assets; the examples below start from a clone
 instead, which is how you work on the factory itself.
 
 ## Quick start
