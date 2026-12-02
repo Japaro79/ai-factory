@@ -63,7 +63,7 @@ instead, which is how you work on the factory itself.
 ## Quick start
 
 ```bash
-git clone <this repo> ai-factory && cd ai-factory && cd ai-factory
+git clone <this repo> ai-factory && cd ai-factory
 npm install
 
 npx tsx src/cli.ts add --repo ../my-app                 # detect the stack, write ../my-app/.factory/project.json, register it
