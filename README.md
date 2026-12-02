@@ -91,6 +91,7 @@ factory dashboard [--port 4747]                               live dashboard ove
 factory mcp                                                   serve the lessons and the session memory over MCP (stdio)
 factory memory export [--project <p>] [--file <f>]            notes and lessons as JSON lines, to stdout or a new file
 factory memory import --file <f>                              add an export's notes and lessons, skipping those already stored
+factory --version                                             print the installed factory version (also -v)
 ```
 
 `run` and `poll` also start the dashboard in the background unless one is already running (`--no-dashboard` to skip).
@@ -190,7 +191,7 @@ factory setup install --preset minimal  # full (default), rules (blocks, style, 
 factory setup sync                  # after pulling: refresh only the agents already set up (install and sync also put `factory` on PATH)
 factory setup uninstall --dry-run   # see what removing the harness would change (or --agent codex)
 factory setup uninstall             # remove only our content; files you modified are kept and listed
-factory setup doctor                # read-only health check of the setup (exit 1 on a failure)
+factory setup doctor                # read-only health check of the setup, with the factory version (exit 1 on a failure)
 factory setup restore <backup id>   # undo one install, sync or uninstall; one id per run, so run it once per id printed
 factory config                      # terminal UI: agents (install, sync, uninstall, dry run first), models, Checkpoint, projects and health
 factory update --check              # read-only: how many commits this checkout is behind origin/main
@@ -309,12 +310,19 @@ takes one round and a few minutes.
 npm run build                         # compile src/ to dist/ (what the npm package runs; `npm pack` does it too)
 npm test                              # unit, adapter (real git, no network) and repo-hygiene tests
 npm run typecheck
+npm run release:prepare -- --dry-run   # next version and release notes from the commits since the last tag
 npx tsx scripts/sdk-smoke.ts          # one cheap real reviewer call
 npx tsx scripts/permission-probe.ts   # checks the tool guard against the real runtime
 ```
 
 `test/repo/noPersonalData.test.ts` fails if a tracked file contains a local path, a personal email or a blocked
 word, so personal data cannot slip into the repo.
+
+## Releases
+
+A release is a `v<version>` tag, a GitHub release with notes grouped by type, and the same version in
+`package.json`. Check yours with `factory --version` or `factory setup doctor`. Maintainers: see
+[Releases in CONTRIBUTING.md](CONTRIBUTING.md#releases).
 
 ## Roadmap
 
