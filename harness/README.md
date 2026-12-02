@@ -63,7 +63,7 @@ factory setup install --preset minimal   # what to install: full (default), mini
 factory setup sync                       # refresh only the agents already installed (after a pull)
 factory setup uninstall [--dry-run]      # remove the harness from the agents that have it; or --agent codex
 factory setup doctor                     # read-only health check; --json for a machine-readable report
-factory setup restore <backup id>        # undo, with the id printed by install, sync or uninstall
+factory setup restore <backup id>        # undo, with an id printed by install, sync or uninstall; one id per run (a second id is refused)
 factory config                           # the same install, sync, uninstall, subagent models, Checkpoint switch, projects and doctor in a terminal UI
 ```
 
