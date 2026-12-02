@@ -103,19 +103,31 @@ The PR template asks for a Risk line: `Risk: none` or `Risk: item N (reason)`. A
 
 The package is `@japaro79/ai-factory`; `.github/workflows/publish.yml` publishes it when a person publishes a GitHub
 release, or when you run it by hand with a tag (a release created by another workflow with `GITHUB_TOKEN` does not
-start it, so run it by hand then). It never runs on a pull request. One-time setup by the owner of the npm account:
+start it, so run it by hand then). It never runs on a pull request.
+
+It uses npm [trusted publishing](https://docs.npmjs.com/trusted-publishers): GitHub Actions proves its identity to npm
+with OIDC, so there is no npm token or repository secret, and npm adds provenance on its own. npm is retiring tokens
+that bypass 2FA for publishing, so do not add one. A trusted publisher can only be configured for a package that
+already exists, so the first version is published by hand. One-time setup by the owner of the npm account (2FA on):
 
 1. Create the npm scope: sign in to npmjs.com and create the user or organization whose name is the scope of the package
    name in `package.json` (the scope of a personal account is its user name).
-2. Create an **automation** access token (npm > Access Tokens, type Automation, or a granular token that can publish
-   this package). Automation tokens skip the one-time password, which a workflow cannot enter.
-3. Add it as the repository secret `NPM_TOKEN` (Settings > Secrets and variables > Actions > New repository secret).
-   Without it the workflow stops at its first step with a clear error.
-4. Publish a release (Releases > Draft a new release, with a tag `v<version>` such as `v0.1.0`, cut from main; bump
-   `version` in `package.json` first, npm refuses to publish the same version twice). If the release was created by
-   a workflow, run **Publish to npm** from the Actions tab and enter the tag. Either way the job checks out the tag,
-   refuses unless it equals `v` plus the `package.json` version and its commit is on main, then runs `npm ci`,
-   `typecheck` and the tests, and `npm publish --provenance --access public`.
+2. Release the first version as described in [Releases](#releases), then publish it from your machine: check out its
+   tag on a clean tree, run `npm ci`, `npm run typecheck` and `npm test`, then `npm login` and
+   `npm publish --access public` (npm asks for your 2FA code).
+3. Configure the trusted publisher on npmjs.com (the package > Settings > Trusted publishing > GitHub Actions):
+   the owner and repository exactly as they appear in `github.com/Japaro79/ai-factory`, workflow filename
+   `publish.yml`, no environment, and allow `npm publish`. npm does not check these fields when you save them (they
+   are case-sensitive), and a new configuration expires unless the workflow publishes successfully within 2 days, so
+   set it up right before the next release you publish with the workflow. You can also run
+   `npm trust github --repo <owner>/<repository> --file publish.yml --allow-publish` (npm 11.15.0 or later).
+4. Optional hardening: package > Settings > Publishing access > "Require two-factor authentication and disallow
+   tokens". Trusted publishing keeps working.
+
+After that, every release is published by the workflow: if the release was created by a workflow, run
+**Publish to npm** from the Actions tab and enter the tag. The job checks out the tag, refuses unless it equals `v`
+plus the `package.json` version and its commit is on main, updates npm (trusted publishing needs 11.5.1 or later),
+then runs `npm ci`, `typecheck` and the tests, and `npm publish --access public`.
 
 Check a release locally without publishing: `npm pack` builds `dist/` and writes the tarball; list it with `tar -tzf`,
 or install it into a throwaway folder with `npm install -g <tarball> --prefix <temp dir>`. `test/package/npm.test.ts`

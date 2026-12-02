@@ -22,7 +22,8 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      # Lets npm sign the package with a provenance statement (--provenance).
+      # Trusted publishing: npm exchanges this OIDC identity for a short-lived publish credential, so no token secret
+      # exists, and it attaches a provenance statement on its own.
       id-token: write
     env:
       TAG: ${{ inputs.tag || github.event.release.tag_name }}
@@ -50,14 +51,9 @@ jobs:
         with:
           node-version: 24
           registry-url: https://registry.npmjs.org
-      - name: Check the npm token
-        env:
-          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: |
-          if [ -z "$NPM_TOKEN" ]; then
-            echo "::error::The NPM_TOKEN repository secret is missing. Create an npm automation token and add it under Settings > Secrets and variables > Actions (see CONTRIBUTING.md, Publishing)."
-            exit 1
-          fi
+      - name: Update npm
+        # Trusted publishing needs npm 11.5.1 or later; the npm bundled with Node 24 may be older.
+        run: npm install --global npm@11
       - name: Install
         run: npm ci
       - name: Typecheck
@@ -65,7 +61,6 @@ jobs:
       - name: Test
         run: npm test
       - name: Publish
-        # prepack builds dist/ before the tarball is made.
-        run: npm publish --provenance --access public
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        # prepack builds dist/ before the tarball is made. Authentication is OIDC (trusted publisher configured on
+        # npmjs.com for this repository and this file name); without that configuration npm refuses with a 404/403.
+        run: npm publish --access public
