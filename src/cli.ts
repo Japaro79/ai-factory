@@ -57,6 +57,9 @@ Usage:
   factory gate init|review|capture|run         Commit gate: your agent's check-gate subagent checks the staged files
                                               against the repo rules (AGENTS.md) and seals them; the pre-commit hook
                                               only checks the seal (no AI call). Run "factory gate" for its options.
+  factory create <plan id> --name <name> --parent <dir> [--owner <github owner>] [--dry-run] [--json]
+                                              Create the app from an approved plan: folder, scaffold, git, docs, registry
+                                              and (without --dry-run) a private GitHub repository with the first push.
   factory plan new|revise|approve|show|list   Plan an app in text: describe the idea and the platform (pc, mobile or both);
                                               the factory proposes the stack, features, data and phases, and you refine
                                               the plan until you approve it. Every version is kept. Run "factory plan".
@@ -108,6 +111,8 @@ const OPTIONS = {
   phase: { type: "string" },
   decision: { type: "string" },
   name: { type: "string" },
+  parent: { type: "string" },
+  owner: { type: "string" },
   agent: { type: "string" },
   style: { type: "string" },
   preset: { type: "string" },
@@ -272,6 +277,26 @@ async function main(): Promise<number> {
         },
         memory: values["dry-run"] === true ? undefined : new JsonlMemory(),
       },
+    );
+    if (output) (stderr ? console.error : console.log)(output);
+    return code;
+  }
+
+  if (command === "create") {
+    const unsupported = unsupportedOptions(values, ["name", "parent", "owner", "dry-run", "json"]);
+    if (unsupported.length) {
+      console.error(`create does not support ${unsupported.map((name) => `--${name}`).join(", ")}`);
+      return 1;
+    }
+    const { createCommand } = await import("./commands/create.ts");
+    const { JsonPlanStore } = await import("./adapters/planStore.ts");
+    const { FsProjectFiles } = await import("./adapters/projectFiles.ts");
+    const { GitCli } = await import("./adapters/gitRepo.ts");
+    const { GhRepoHost } = await import("./adapters/ghRepoHost.ts");
+    const { projectConfigBuilder } = await import("./adapters/projectInit.ts");
+    const { code, output, stderr } = await createCommand(
+      { id: positionals[1], name: values.name, parent: values.parent ? resolve(values.parent) : undefined, owner: values.owner, dryRun: values["dry-run"] === true, json: values.json === true },
+      { plans: new JsonPlanStore(), files: new FsProjectFiles(), git: new GitCli(), host: new GhRepoHost(), catalog: new ProjectRegistry(), config: projectConfigBuilder },
     );
     if (output) (stderr ? console.error : console.log)(output);
     return code;
