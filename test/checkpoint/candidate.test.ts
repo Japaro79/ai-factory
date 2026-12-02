@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdtemp, rm, writeFile, chmod } from "node:fs/promises";
+import { mkdtemp, rm, stat, utimes, writeFile, chmod } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -112,6 +112,24 @@ describe("freezeCandidate edge cases", () => {
 
   it("refuses a committed-only review without a base ref instead of reviewing nothing", async () => {
     await expect(freezeCandidate(repo, { committedOnly: true })).rejects.toThrow(/base-ref/);
+  });
+
+  it("freezes a same-size edit made in the same timestamp tick as the index (racy git index)", async () => {
+    // Stat checks reduced to mtime and size, as some setups do, so only git's racy-index rule can catch the edit.
+    git("config", "core.trustctime", "false");
+    git("config", "core.checkStat", "minimal");
+    const tick = new Date("2020-01-01T00:00:00Z");
+    const file = join(repo, "a.ts");
+    await utimes(file, tick, tick);
+    git("update-index", "--refresh");
+    const gitIndex = join(repo, ".git", "index");
+    await utimes(gitIndex, tick, tick); // the index was written in the same tick as the file
+    await writeFile(file, "export const a = 9;\n"); // same size, same mtime: only a content check can see it
+    await utimes(file, tick, tick);
+    const c = await freezeCandidate(repo);
+    expect(c.changes.map((x) => x.path)).toEqual(["a.ts"]);
+    expect(c.patch).toContain("+export const a = 9;");
+    expect((await stat(gitIndex)).mtime.getTime()).toBe(tick.getTime()); // the real index is untouched
   });
 
   it("reports a new executable file as a mode change", async () => {

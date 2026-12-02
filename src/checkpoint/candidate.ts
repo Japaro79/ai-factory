@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { copyFile, mkdtemp, rm } from "node:fs/promises";
+import { copyFile, mkdtemp, rm, stat, utimes } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -35,6 +35,22 @@ export interface FreezeOptions {
 }
 
 /**
+ * Copies the index keeping its mtime. Git trusts an entry's cached stat only when the file is older than the index, so
+ * a copy with a fresh mtime would hide a same-size edit made in the index's own timestamp tick (a "racy" entry) and
+ * freeze stale content. Some platforms keep the mtime on copy and others do not, so it is set explicitly; the Date
+ * rounds it down to the millisecond, which only makes git re-check more entries, never fewer. No index: start empty.
+ */
+async function copyIndex(source: string, target: string): Promise<void> {
+  const copied = await copyFile(source, target).then(
+    () => true,
+    () => false,
+  );
+  if (!copied) return;
+  const { atime, mtime } = await stat(source);
+  await utimes(target, atime, mtime);
+}
+
+/**
  * Freezes the working tree (tracked and untracked files, .gitignore respected) into a tree object through a throwaway
  * index, so the user's real index and files are never touched.
  */
@@ -43,7 +59,7 @@ async function workingTree(root: string): Promise<string> {
   const index = join(dir, "index");
   try {
     const gitDir = (await git(root, ["rev-parse", "--absolute-git-dir"])).trim();
-    await copyFile(join(gitDir, "index"), index).catch(() => undefined);
+    await copyIndex(join(gitDir, "index"), index);
     const env = { GIT_INDEX_FILE: index };
     await git(root, ["add", "-A", "--", "."], env);
     return (await git(root, ["write-tree"], env)).trim();
