@@ -74,7 +74,7 @@ describe("setup installs the launcher (S1, S2, S3, S4)", () => {
   it("works for every preset, install and sync", async () => {
     for (const preset of ["full", "minimal", "rules"]) {
       await rm(bin(".local"), { recursive: true, force: true });
-      const code = await setupAgents({ action: "install", agentList: "codex", dryRun: false, home, backups: new Backups(join(root, "backups")), preset, planOptions: planOptions(), launcher: launcherEnv(bin(".local", "bin")), out: () => {}, err: () => {} });
+      const code = await setupAgents({ action: "install", dryRun: false, home, backups: new Backups(join(root, "backups")), preset, planOptions: planOptions(), launcher: launcherEnv(bin(".local", "bin")), out: () => {}, err: () => {} });
       expect(code).toBe(0);
       expect((await folderFiles(bin(".local", "bin"))).sort()).toEqual([...names].sort());
     }

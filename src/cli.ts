@@ -35,6 +35,8 @@ Usage:
               [--preset full|minimal|rules]   What to install (default full): minimal is the memory MCP and its rule
                                               block; rules adds every rule block and the style. Stored, so sync keeps
                                               it; switching removes what the new one leaves out, after a backup.
+                                              Applies to every agent: with --agent it is only accepted when it
+                                              equals the stored preset.
   factory setup sync [--agent a,b] [--dry-run]  Refresh the harness only where it is already installed, after pulling
                                               factory changes; never installs into a new agent.
                                               Install and sync also put a factory launcher in a PATH folder.

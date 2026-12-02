@@ -60,6 +60,16 @@ export async function setupAgents(run: SetupRun): Promise<number> {
     run.err(unknownPreset(run.preset));
     return 1;
   }
+  if (isPreset(run.preset) && run.agentList) {
+    // The preset is one setting for every agent, so naming agents cannot scope it: refuse a change, before any write.
+    const stored = await storedPreset(settingsFileOf(run)).catch(() => undefined);
+    if (stored !== run.preset) {
+      run.err(
+        `--preset applies to every agent, so it cannot be combined with --agent when it would change the stored preset (${stored ?? "unreadable"}). Run factory setup install --preset ${run.preset} without --agent.`,
+      );
+      return 1;
+    }
+  }
   const requested = run.agentList ? run.agentList.split(",").map((a) => a.trim()) : [...AGENTS];
   const unknown = requested.filter((a) => !(AGENTS as readonly string[]).includes(a));
   if (unknown.length) {
@@ -131,8 +141,11 @@ export async function setupAgents(run: SetupRun): Promise<number> {
       }
     } catch (error) {
       // One agent's unreadable config never blocks the others; nothing is written for this one.
-      const what = removed ? "stopped after removing what the preset leaves out" : "skipped, nothing changed";
-      run.err(`${agent}: ${what}: ${error instanceof Error ? error.message : error}`);
+      const reason = error instanceof Error ? error.message : error;
+      if (error instanceof PartialRemoval) {
+        // Files are already gone: the backup id is the way back.
+        run.err(`${agent}: stopped after removing what the preset leaves out: ${reason}, backup ${error.backupId} (undo: factory setup restore ${error.backupId})`);
+      } else run.err(`${agent}: ${removed ? "stopped after removing what the preset leaves out" : "skipped, nothing changed"}: ${reason}`);
       failed++;
       continue;
     }
@@ -233,6 +246,15 @@ async function planDropped(run: SetupRun, agent: AgentId, options: SetupRun["pla
   return { ...(await planRemoval(agent, run.home, options ?? {}, drop)), preset };
 }
 
+/** A removal that failed after its backup was taken, so some files may already be gone. */
+class PartialRemoval extends Error {
+  readonly backupId: string;
+  constructor(backupId: string, message: string) {
+    super(message);
+    this.backupId = backupId;
+  }
+}
+
 /** Lists (dry run) or applies the removal, backed up first like every setup write. Returns whether anything changed. */
 async function applyRemoval(run: SetupRun, agent: AgentId, removal: UninstallPlan & { preset: Preset }): Promise<boolean> {
   const { writes } = removal.plan;
@@ -241,7 +263,21 @@ async function applyRemoval(run: SetupRun, agent: AgentId, removal: UninstallPla
     for (const w of writes) run.out(`${agent}: would remove ${w.content === null ? "" : "entries from "}${w.path}`);
     return false;
   }
-  const { backupId, changed } = await applyPlan(removal.plan, run.backups);
+  // applyPlan takes the snapshot before its first write; remember the id so a failure partway can still name it.
+  let taken: string | undefined;
+  const recorder = Object.create(run.backups, {
+    snapshot: {
+      value: async (...args: Parameters<Backups["snapshot"]>) => (taken = await run.backups.snapshot(...args)),
+    },
+  }) as Backups;
+  let applied: Awaited<ReturnType<typeof applyPlan>>;
+  try {
+    applied = await applyPlan(removal.plan, recorder);
+  } catch (error) {
+    if (taken === undefined) throw error;
+    throw new PartialRemoval(taken, error instanceof Error ? error.message : String(error));
+  }
+  const { backupId, changed } = applied;
   await pruneEmptyFolders(agent, run.home, writes.filter((w) => w.content === null).map((w) => w.path));
   run.out(
     `${agent}: preset ${removal.preset} removed what it leaves out, ${changed.length} file(s) changed, backup ${backupId} (undo: factory setup restore ${backupId})`,
