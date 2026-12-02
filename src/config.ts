@@ -114,7 +114,8 @@ export async function loadConfig(path: string): Promise<FactoryConfig> {
 function refuseCodexWriters(raw: unknown): void {
   for (const role of ["builder", "specWriter"] as const) {
     const provider = (raw as Record<string, { provider?: unknown } | undefined> | null)?.[role]?.provider;
-    if (provider === "codex") throw new ProviderSettingsRefused(writerOnlyClaude(role));
+    // A plain Error, not ProviderSettingsRefused: `poll` stops here as it always did, instead of skipping the project.
+    if (provider === "codex") throw new Error(writerOnlyClaude(role));
   }
 }
 
@@ -131,7 +132,7 @@ function refuseCodexMaxTurns(raw: unknown): void {
   }
 }
 
-/** A refused provider setting (codex on a writing role, maxTurns on codex, no unconfined-reads opt-in, ...); `poll` skips the project that raises it. */
+/** A refused provider setting (maxTurns on codex, no unconfined-reads opt-in, ...); `poll` skips the project that raises it. Codex on a writing role is a plain Error that stops `poll`. */
 export class ProviderSettingsRefused extends Error {}
 
 /**

@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -89,4 +89,43 @@ describe("factory poll over several projects", () => {
       expect(r.status).toBe(1);
     }, 90_000);
   }
+
+  for (const role of ["builder", "specWriter"]) {
+    it(`stops the whole poll at a project with codex on ${role} and runs no later project`, async () => {
+      const empty = join(home, "empty-path");
+      await mkdir(empty);
+      const projects = [await project("alpha", false, true, (raw) => (raw[role] = { provider: "codex", model: "x" })), await project("beta", false)];
+      await mkdir(join(home, ".ai-factory"), { recursive: true });
+      await writeFile(join(home, ".ai-factory", "projects.json"), JSON.stringify({ projects }));
+      const r = spawnSync(process.execPath, [tsx, join(repo, "src", "cli.ts"), "poll"], {
+        env: { ...process.env, HOME: home, USERPROFILE: home, PATH: empty, Path: empty },
+        encoding: "utf8",
+        timeout: 60_000,
+      });
+      expect(r.stdout).toContain("— alpha");
+      expect(r.stdout).not.toContain("— beta");
+      expect(r.stderr).toContain(`codex is supported for reviewers and the lesson writer only (issue #26); set provider to "claude" for ${role}`);
+      expect(r.stderr).not.toContain("is not on PATH");
+      expect(r.status).not.toBe(0);
+    }, 90_000);
+  }
+
+  it("runs every project of a valid multi-project poll", async () => {
+    // A fake gh: a copy of node that, through a preload, prints no issues and exits. Never the real gh or PATH.
+    const fake = join(home, "fake-gh");
+    await mkdir(fake);
+    await copyFile(process.execPath, join(fake, process.platform === "win32" ? "gh.exe" : "gh"));
+    const preload = join(home, "fake-gh.cjs");
+    await writeFile(preload, 'if (require("node:path").basename(process.execPath).toLowerCase().startsWith("gh")) { console.log("[]"); process.exit(0); }\n');
+    const projects = [await project("alpha", false), await project("beta", false)];
+    await mkdir(join(home, ".ai-factory"), { recursive: true });
+    await writeFile(join(home, ".ai-factory", "projects.json"), JSON.stringify({ projects }));
+    const r = spawnSync(process.execPath, [tsx, join(repo, "src", "cli.ts"), "poll"], {
+      env: { ...process.env, HOME: home, USERPROFILE: home, PATH: fake, Path: fake, NODE_OPTIONS: `--require ${JSON.stringify(preload)}` },
+      encoding: "utf8",
+      timeout: 60_000,
+    });
+    expect(r.stdout).toContain("— alpha");
+    expect(r.stdout).toContain("— beta");
+  }, 90_000);
 });
