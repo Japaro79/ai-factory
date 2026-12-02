@@ -1,10 +1,11 @@
 import { Box, useApp, useInput, useStdout } from "ink";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { CONFIRM_MARKS, initialModel, outputBudget, reduce, SCREENS, terminalRows, type Effect, type Event, type Model } from "./navigation.ts";
+import { CONFIRM_MARKS, initialModel, outputBudget, reduce, terminalRows, type Effect, type Event, type Model } from "./navigation.ts";
 import { AgentsScreen } from "./screens/AgentsScreen.tsx";
-import { ComingSoonScreen } from "./screens/ComingSoonScreen.tsx";
+import { CheckpointScreen } from "./screens/CheckpointScreen.tsx";
 import { HealthScreen } from "./screens/HealthScreen.tsx";
 import { ModelsScreen } from "./screens/ModelsScreen.tsx";
+import { ProjectsScreen } from "./screens/ProjectsScreen.tsx";
 import { Tabs } from "./screens/Tabs.tsx";
 import type { Outcome, TuiActions } from "./state.ts";
 
@@ -15,7 +16,7 @@ export interface ConfigAppProps {
 }
 
 /** The rows each screen keeps for its own text around a long output (tabs, lists, titles and the prompt). */
-const RESERVED_ROWS = { agents: 14, models: 9, health: 6 } as const;
+const RESERVED_ROWS = { agents: 14, models: 9, health: 6, checkpoint: 14, projects: 9 } as const;
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
 /** A step that rejected, shown like a failed command so the view always moves on. */
@@ -76,6 +77,20 @@ function perform(effect: Effect, actions: TuiActions, dispatch: (event: Event) =
         (preview) => dispatch({ type: "modelPreviewed", preview, typed: text }),
         (error: unknown) => dispatch({ type: "modelFailed", subagent, agent, outcome: failed(error) }),
       );
+    }
+    case "previewCheckpoint": {
+      const { choice } = effect;
+      return void actions.previewCheckpoint(choice).then(
+        (preview) => dispatch({ type: "checkpointPreviewed", preview }),
+        (error: unknown) => dispatch({ type: "checkpointFailed", choice, outcome: failed(error) }),
+      );
+    }
+    case "saveCheckpoint": {
+      const { choice } = effect;
+      return void actions
+        .saveCheckpoint(choice)
+        .catch(failed)
+        .then((outcome) => dispatch({ type: "checkpointSaved", choice, outcome }));
     }
     case "saveModel": {
       const { subagent, agent, text } = effect;
@@ -159,9 +174,26 @@ export function ConfigApp({ actions, onQuit }: ConfigAppProps) {
     }
   }, [model.modelsView, model.roles, actions, dispatch]);
 
+  useEffect(() => {
+    if (model.screen === "checkpoint" && !model.checkpoint) {
+      void actions.loadCheckpoint().then(
+        (checkpoint) => dispatch({ type: "checkpointLoaded", checkpoint }),
+        (error: unknown) => dispatch({ type: "checkpointLoaded", checkpoint: { error: messageOf(error) } }),
+      );
+    }
+  }, [model.screen, model.checkpoint, actions, dispatch]);
+
+  useEffect(() => {
+    if (model.screen === "projects" && !model.projects) {
+      void actions.loadProjects().then(
+        (projects) => dispatch({ type: "projectsLoaded", projects }),
+        (error: unknown) => dispatch({ type: "projectsLoaded", projects: { error: messageOf(error) } }),
+      );
+    }
+  }, [model.screen, model.projects, actions, dispatch]);
+
   useInput((input, key) => dispatch({ type: "key", input, key }));
 
-  const current = SCREENS.find((s) => s.id === model.screen)!;
   return (
     <Box flexDirection="column">
       <Tabs current={model.screen} />
@@ -184,10 +216,12 @@ export function ConfigApp({ actions, onQuit }: ConfigAppProps) {
             view={model.modelsView}
             maxLines={outputBudget(rows, RESERVED_ROWS.models)}
           />
-        ) : model.screen === "health" ? (
-          <HealthScreen health={model.health} maxLines={outputBudget(rows, RESERVED_ROWS.health)} />
+        ) : model.screen === "checkpoint" ? (
+          <CheckpointScreen status={model.checkpoint} selected={model.checkRow} view={model.checkView} maxLines={outputBudget(rows, RESERVED_ROWS.checkpoint)} />
+        ) : model.screen === "projects" ? (
+          <ProjectsScreen data={model.projects} selected={model.projectRow} maxLines={outputBudget(rows, RESERVED_ROWS.projects)} />
         ) : (
-          <ComingSoonScreen label={current.label} />
+          <HealthScreen health={model.health} maxLines={outputBudget(rows, RESERVED_ROWS.health)} />
         )}
       </Box>
     </Box>
