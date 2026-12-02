@@ -49,7 +49,8 @@ export class ProjectRegistry {
   }
 }
 
-function same(a: string, b: string): boolean {
+/** Whether two paths are the same file here: resolved, and case-insensitive on Windows. */
+export function same(a: string, b: string): boolean {
   const norm = (p: string) => (process.platform === "win32" ? resolve(p).toLowerCase() : resolve(p));
   return norm(a) === norm(b);
 }

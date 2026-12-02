@@ -1,5 +1,5 @@
 import { Box, Text } from "ink";
-import { windowAround, type ProjectsData } from "../navigation.ts";
+import { escapeControl, windowAround, type ProjectsData } from "../navigation.ts";
 import type { Loaded, OutputLine } from "../state.ts";
 import { OutputLines } from "./OutputLines.tsx";
 
@@ -34,13 +34,14 @@ export function ProjectsScreen({ data, selected, maxLines }: ProjectsScreenProps
     ...(project.error === undefined ? [] : [{ text: project.error, error: true }]),
     ...(project.summary ?? []).map((text) => ({ text, error: false })),
     ...(project.roles ?? []).map((r) => ({ text: `${r.role.padEnd(20)}${r.provider.padEnd(8)}${r.model}`, error: false })),
-  ];
+  ].map((line) => ({ ...line, text: escapeControl(line.text) }));
+  const file = escapeControl(project.configPath);
   return (
     <Box flexDirection="column">
       <Text bold>{`Projects (${registry}), read-only`}</Text>
       {projects.slice(start, end).map((p, offset) => (
         <Text key={`${p.name}-${start + offset}`} color={start + offset === row ? "cyan" : undefined}>
-          {`${start + offset === row ? ">" : " "} ${p.name}${p.error === undefined ? "" : "  (config problem)"}`}
+          {`${start + offset === row ? ">" : " "} ${escapeControl(p.name)}${p.error === undefined ? "" : "  (config problem)"}`}
         </Text>
       ))}
       {end - start < projects.length && <Text dimColor>{`Projects ${start + 1}-${end} of ${projects.length}.`}</Text>}
@@ -48,7 +49,7 @@ export function ProjectsScreen({ data, selected, maxLines }: ProjectsScreenProps
         <OutputLines lines={details} max={Math.max(3, budget - listRows)} />
       </Box>
       <Box flexDirection="column" marginTop={1}>
-        <Text>{`To change it, edit ${project.configPath} by hand, or rewrite it with: factory init --repo <repo> --force`}</Text>
+        <Text>{project.rewritable ? `To change it, edit ${file} by hand, or rewrite it with: factory init --repo <repo> --force` : `To change it, edit ${file} by hand.`}</Text>
         <Text dimColor>Up/Down or j/k pick a project, r reads them again.</Text>
       </Box>
     </Box>

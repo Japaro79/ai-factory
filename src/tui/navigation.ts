@@ -61,6 +61,10 @@ export function editValue(text: string, selected: boolean, key: { erase: true } 
   return { text: (selected ? "" : text) + key.typed, selected: false };
 }
 
+/** Text with control characters shown as escapes (`\n`, `\x1b`), so a name or path can never break the screen. */
+export const escapeControl = (text: string): string =>
+  text.replace(/[\u0000-\u001F\u007F-\u009F]/g, (c) => ({ "\n": "\\n", "\r": "\\r", "\t": "\\t" })[c] ?? `\\x${c.charCodeAt(0).toString(16).padStart(2, "0")}`);
+
 /** The terminal height, with 24 rows when the terminal reports none (a pipe, a test). */
 export const terminalRows = (rows: number | undefined): number => (rows && rows > 0 ? rows : 24);
 

@@ -11,7 +11,7 @@ import { Backups } from "../../src/harness/backups.ts";
 import { ConfigApp } from "../../src/tui/ConfigApp.tsx";
 import { checkChoices, loadCheckpoint, previewCheckpoint, saveCheckpoint } from "../../src/tui/checkpointState.ts";
 import { initialModel, reduce, type Model } from "../../src/tui/navigation.ts";
-import { bindActions, type TuiActions, type TuiEnv } from "../../src/tui/state.ts";
+import { bindActions, loadProjectDetails, type TuiActions, type TuiEnv } from "../../src/tui/state.ts";
 
 const DOWN = "\u001B[B";
 const ENTER = "\r";
@@ -460,6 +460,63 @@ describe("factory config Projects screen", () => {
     await registry.add({ repoPath: dir, configPath });
     return configPath;
   }
+
+  it("offers `factory init --force` only for the config file init writes, not for one registered with --config", async () => {
+    const own = await register("alpha");
+    const external = join(root, "ext.json");
+    await writeFile(external, JSON.stringify(await example()));
+    const extRepo = join(root, "beta");
+    await mkdir(join(extRepo, ".factory"), { recursive: true });
+    // `factory add --repo beta --config ext.json` writes beta/.factory/project.json too, but the registry points at ext.json.
+    await writeFile(join(extRepo, ".factory", "project.json"), "{}");
+    await registry.add({ repoPath: extRepo, configPath: external });
+    const app = open();
+    await app.frame(has("> claude-code"));
+    app.stdin.write("4");
+    let frame = await app.frame(has("> alpha"));
+    showsText(frame, `edit ${own} by hand, or rewrite it with: factory init --repo <repo> --force`);
+    app.stdin.write("j");
+    frame = await app.frame(has("> beta"));
+    showsText(frame, `To change it, edit ${external} by hand.`);
+    expect(frame).not.toContain("factory init");
+  });
+
+  it("compares the init config path per platform: separators always, case on Windows", async () => {
+    const dir = join(root, "gamma");
+    const init = join(dir, ".factory", "project.json");
+    const entry = (configPath: string) => ({ name: "g", repoPath: dir, configPath, addedAt: "" });
+    const rewritable = async (configPath: string) => (await loadProjectDetails({ ...env, projects: { list: async () => [entry(configPath)] } }))[0]!.rewritable;
+    expect(await rewritable(init)).toBe(true);
+    expect(await rewritable(init.replace(/\\/g, "/"))).toBe(true);
+    expect(await rewritable(join(dir, ".factory", "other.json"))).toBe(false);
+    expect(await rewritable(join(root, "ext.json"))).toBe(false);
+    expect(await rewritable(init.toUpperCase())).toBe(process.platform === "win32");
+  });
+
+  it("reports a registry that is JSON null by kind", async () => {
+    const file = join(root, "projects.json");
+    await writeFile(file, "null");
+    const app = open();
+    await app.frame(has("> claude-code"));
+    app.stdin.write("4");
+    const frame = await app.frame(has("Could not read the registered projects"));
+    showsText(frame, `${file} is not a valid registry.`);
+    expect(frame).not.toMatch(/Cannot read properties/);
+  });
+
+  it("shows a project name or path with control characters escaped on one line", async () => {
+    const list = async () => [{ name: "evil\nname\u001B[31m", repoPath: "r\u0007", configPath: join(root, "none\nx.json"), addedAt: "" }];
+    const app = open(bindActions({ ...env, projects: { list } }));
+    await app.frame(has("> claude-code"));
+    app.stdin.write("4");
+    const frame = await app.frame(has("> evil"));
+    expect(frame).toContain("> evil\\nname\\x1b[31m  (config problem)");
+    expect(frame).toContain("Repository: r\\x07");
+    expect(squash(frame)).toContain(squash("Project evil\\nname\\x1b[31m ("));
+    expect(squash(frame)).toContain(squash("none\\nx.json"));
+    expect(frame).not.toContain("\u001B[31m");
+    expect(frame).not.toContain("\u0007");
+  });
 
   it("lists the registered projects and the config of the selected one, read-only, with its file and the command that changes it", async () => {
     const first = await register("alpha");

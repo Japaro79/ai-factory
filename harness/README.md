@@ -101,7 +101,9 @@ command's, and the backup holds the old file.
 
 The Projects screen lists the registered projects (the registry behind `factory projects`) and, for the selected one,
 its config file, repository, target, checks, limits and the AI per role, read through the same config loader. It is
-read-only: edit the config file by hand, or rewrite it with `factory init --repo <repo> --force`. A registry or a config
+read-only: edit the config file by hand; `factory init --repo <repo> --force` is offered only when the registry
+points at the file init writes for that repository (`.factory/project.json`), not for one added with `--config`. Names
+and paths with control characters are shown escaped on one line. A registry or a config
 that cannot be read is reported by kind of problem only, never with text from the file, and one broken project does not
 hide the others.
 

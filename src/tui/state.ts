@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
-import type { ProjectEntry } from "../adapters/projectRegistry.ts";
+import { join } from "node:path";
+import { same, type ProjectEntry } from "../adapters/projectRegistry.ts";
 import { loadCheckpoint, previewCheckpoint, saveCheckpoint, type CheckChoice, type CheckpointPreview, type CheckpointStatus } from "./checkpointState.ts";
 import { loadConfig, providerOf, type ProviderName } from "../config.ts";
 import type { Backups } from "../harness/backups.ts";
@@ -268,6 +269,8 @@ export interface ProjectRoles {
   name: string;
   repoPath?: string;
   configPath: string;
+  /** Whether `factory init --repo <repo> --force` rewrites this very config file (the one init writes for the repository). */
+  rewritable?: boolean;
   /** A few settings of the loaded config: the target repository, the checks and the limits; never raw file text. */
   summary?: string[];
   roles?: RoleAi[];
@@ -301,7 +304,7 @@ async function listProjects(env: TuiEnv): Promise<ProjectEntry[]> {
   } catch (error) {
     const code = (error as NodeJS.ErrnoException | undefined)?.code;
     if (typeof code === "string") throw new Error(`${file} cannot be read (${code}).`);
-    throw error instanceof SyntaxError ? new Error(`${file} is not valid JSON.`) : error;
+    throw error instanceof SyntaxError ? new Error(`${file} is not valid JSON.`) : error instanceof TypeError ? new Error(`${file} is not a valid registry.`) : error;
   }
   if (!Array.isArray(projects)) throw new Error(`${file} is not a valid registry.`);
   return projects.filter((p): p is ProjectEntry => typeof p?.name === "string" && typeof p?.configPath === "string");
@@ -320,7 +323,7 @@ async function readProjects(env: TuiEnv, details: boolean): Promise<ProjectRoles
   const projects = await listProjects(env);
   const result: ProjectRoles[] = [];
   for (const project of projects) {
-    const entry = { name: project.name, ...(details ? { repoPath: typeof project.repoPath === "string" ? project.repoPath : undefined } : {}), configPath: project.configPath };
+    const entry = { name: project.name, ...(details ? { repoPath: typeof project.repoPath === "string" ? project.repoPath : undefined, rewritable: typeof project.repoPath === "string" && same(project.configPath, join(project.repoPath, ".factory", "project.json")) } : {}), configPath: project.configPath };
     try {
       const config = await loadConfig(project.configPath);
       const role = (key: string, settings: { provider?: ProviderName; model?: string }): RoleAi => {
