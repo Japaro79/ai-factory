@@ -3,7 +3,7 @@ import type { AgentsView } from "./screens/AgentsScreen.tsx";
 import type { CheckView } from "./screens/CheckpointScreen.tsx";
 import type { ModelsView } from "./screens/ModelsScreen.tsx";
 import { checkChoices, type CheckChoice, type CheckpointPreview, type CheckpointStatus } from "./checkpointState.ts";
-import { agentActions, type AgentAction, type AgentsOverview, type AgentStatus, type Loaded, type ModelPreview, type ModelsTable, type Outcome, type ProjectRoles, type SavedModel, type Settings } from "./state.ts";
+import { agentActions, type AgentAction, type AgentsOverview, type AgentStatus, type Loaded, type ModelPreview, type ModelsTable, type Outcome, type OutputLine, type ProjectRoles, type SavedModel, type Settings } from "./state.ts";
 
 /**
  * The screens of `factory config` and the pure navigation over them, with no Ink import. The keys 1-5 pick them.
@@ -67,21 +67,44 @@ export function editValue(text: string, selected: boolean, key: { erase: true } 
 export const escapeControl = (text: string): string =>
   text.replace(/[\u0000-\u001F\u007F-\u009F]/g, (c) => ({ "\n": "\\n", "\r": "\\r", "\t": "\\t" })[c] ?? `\\x${c.charCodeAt(0).toString(16).padStart(2, "0")}`);
 
-/** How many terminal rows a line takes at `columns` columns (at least one; a long path wraps). */
-export const wrappedRows = (text: string, columns: number): number => Math.max(1, Math.ceil(text.length / Math.max(1, columns)));
+/** The terminal columns a character takes: 2 for East Asian wide characters and emoji, 0 for combining marks. */
+function columnsOf(code: number): number {
+  if ((code >= 0x300 && code <= 0x36f) || code === 0x200d || (code >= 0xfe00 && code <= 0xfe0f)) return 0;
+  const wide =
+    (code >= 0x1100 && code <= 0x115f) || (code >= 0x2e80 && code <= 0xa4cf) || (code >= 0xac00 && code <= 0xd7a3) || (code >= 0xf900 && code <= 0xfaff) ||
+    (code >= 0xfe30 && code <= 0xfe6f) || (code >= 0xff00 && code <= 0xff60) || (code >= 0xffe0 && code <= 0xffe6) || (code >= 0x1f300 && code <= 0x1f64f) ||
+    (code >= 0x1f900 && code <= 0x1f9ff) || (code >= 0x20000 && code <= 0x3fffd);
+  return wide ? 2 : 1;
+}
 
-/** The first lines that fit in `max` terminal rows once wrapped at `columns`, the last row saying how many more there are. */
-export function capRows<T extends { text: string }>(lines: T[], max: number, columns: number): { shown: T[]; hidden: number } {
-  const total = lines.reduce((sum, line) => sum + wrappedRows(line.text, columns), 0);
-  if (total <= max) return { shown: lines, hidden: 0 };
-  const shown: T[] = [];
-  let used = 1; // the "more lines" row
-  for (const line of lines) {
-    used += wrappedRows(line.text, columns);
-    if (used > max && shown.length) break;
-    shown.push(line);
+/** The text cut into pieces of at most `columns` terminal columns, so the screen, not the terminal, decides every row. */
+export function wrapToWidth(text: string, columns: number): string[] {
+  const limit = Math.max(2, columns);
+  const pieces: string[] = [];
+  let piece = "";
+  let used = 0;
+  for (const char of text) {
+    const width = columnsOf(char.codePointAt(0)!);
+    if (used + width > limit) {
+      pieces.push(piece);
+      piece = "";
+      used = 0;
+    }
+    piece += char;
+    used += width;
   }
-  return { shown, hidden: lines.length - shown.length };
+  return [...pieces, piece];
+}
+
+/** The rows of Projects details a project shows: its repository, config, config problem, summary and roles. */
+export function projectDetailLines(project: ProjectRoles): OutputLine[] {
+  return [
+    { text: `Repository: ${project.repoPath ?? "unknown"}`, error: false },
+    { text: `Config file: ${project.configPath}`, error: false },
+    ...(project.error === undefined ? [] : [{ text: project.error, error: true }]),
+    ...(project.summary ?? []).map((text) => ({ text, error: false })),
+    ...(project.roles ?? []).map((r) => ({ text: `${r.role.padEnd(20)}${r.provider.padEnd(8)}${r.model}`, error: false })),
+  ].map((line) => ({ ...line, text: escapeControl(line.text) }));
 }
 
 /** The terminal height, with 24 rows when the terminal reports none (a pipe, a test). */
@@ -135,8 +158,9 @@ export const isConfirm = (input: string, key: KeyInfo): boolean =>
 
 /** Whether a write to the terminal carries a confirmation prompt, however the terminal's width wrapped or colored it. */
 export const isPaintedWrite = (text: string): boolean => {
-  const plain = text.replace(/\u001B\[[0-9;?]*[A-Za-z]/g, "").replace(/\s+/g, "");
-  return CONFIRM_MARKS.some((mark) => plain.includes(mark.replace(/\s+/g, "")));
+  // Wrapping turns a space into a line break, so a run of whitespace is one space; the words must stay apart.
+  const plain = text.replace(/\u001B\[[0-9;?]*[A-Za-z]/g, "").replace(/\s+/g, " ");
+  return CONFIRM_MARKS.some((mark) => plain.includes(mark));
 };
 
 export interface Model {
@@ -161,6 +185,8 @@ export interface Model {
   painted: boolean;
   /** Whether a y was ignored because the prompt was not painted yet, so the preview says nothing was written. */
   ignoredConfirm?: boolean;
+  /** How many detail lines of the selected project are scrolled off the top of the Projects screen (absent means none). */
+  detailScroll?: number;
 }
 
 export const initialModel: Model = { screen: "agents", selected: 0, view: { kind: "list" }, modelRow: 0, modelColumn: 0, modelsView: { kind: "list" }, checkRow: 0, checkView: { kind: "list" }, projectRow: 0, painted: false };
@@ -200,7 +226,7 @@ export type Effect =
   | { kind: "previewAgent"; agent: AgentId; action: AgentAction }
   | { kind: "runAgent"; agent: AgentId; action: AgentAction }
   | { kind: "previewModel"; subagent: string; agent: AgentId; text: string }
-  | { kind: "saveModel"; subagent: string; agent: AgentId; text: string; from?: string }
+  | { kind: "saveModel"; subagent: string; agent: AgentId; text: string; seen?: string }
   | { kind: "previewCheckpoint"; choice: CheckChoice }
   | { kind: "saveCheckpoint"; choice: CheckChoice };
 
@@ -238,7 +264,7 @@ function modelsKey(model: Model, input: string, key: KeyInfo): Step | undefined 
         // The prompt must have reached the terminal: a y typed before it is neither a confirmation nor a cancel.
         if (!model.painted) return stay({ ...model, ignoredConfirm: true });
         const { subagent, agent } = preview;
-        return stay({ ...model, modelsView: { kind: "busy", message: `Saving the ${subagent} model for ${agent} in harness.json...` } }, { kind: "saveModel", subagent, agent, text: typed, from: preview.from });
+        return stay({ ...model, modelsView: { kind: "busy", message: `Saving the ${subagent} model for ${agent} in harness.json...` } }, { kind: "saveModel", subagent, agent, text: typed, seen: preview.seen });
       }
       return stay(back("Cancelled; nothing changed."));
     }
@@ -338,8 +364,13 @@ function onKey(model: Model, input: string, key: KeyInfo): Step {
   } else if (screen === "projects") {
     const list = model.projects?.value?.projects;
     const step = stepForKey(input, key);
-    if (list && step) return stay({ ...model, projectRow: moveSelection(model.projectRow, step, list.length) });
-    if (input === "r") return stay({ ...model, projects: undefined });
+    if (list && step) return stay({ ...model, projectRow: moveSelection(model.projectRow, step, list.length), detailScroll: undefined });
+    if (list?.length && (input === "d" || input === "u")) {
+      const lines = projectDetailLines(list[Math.min(model.projectRow, list.length - 1)]!).length;
+      const next = Math.max(0, Math.min(lines - 1, (model.detailScroll ?? 0) + (input === "d" ? 1 : -1)));
+      return stay({ ...model, detailScroll: next || undefined });
+    }
+    if (input === "r") return stay({ ...model, projects: undefined, detailScroll: undefined });
   }
   return stay(model);
 }
@@ -382,7 +413,7 @@ export function reduce(model: Model, event: Event): Step {
     case "projectsLoaded": {
       // A reload can shorten the list; the row stays inside it.
       const rows = event.projects.value?.projects.length ?? 0;
-      return stay({ ...model, projects: event.projects, projectRow: Math.min(model.projectRow, Math.max(0, rows - 1)) });
+      return stay({ ...model, projects: event.projects, detailScroll: undefined, projectRow: Math.min(model.projectRow, Math.max(0, rows - 1)) });
     }
     case "checkpointLoaded": {
       const status = event.checkpoint.value;

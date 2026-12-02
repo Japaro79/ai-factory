@@ -16,7 +16,7 @@ export interface ConfigAppProps {
 }
 
 /** The rows each screen keeps for its own text around a long output (tabs, lists, titles and the prompt). */
-const RESERVED_ROWS = { agents: 14, models: 9, health: 6, checkpoint: 14, projects: 9 } as const;
+const RESERVED_ROWS = { agents: 14, models: 9, health: 6, checkpoint: 14 } as const;
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
 /** A step that rejected, shown like a failed command so the view always moves on. */
@@ -93,9 +93,9 @@ function perform(effect: Effect, actions: TuiActions, dispatch: (event: Event) =
         .then((outcome) => dispatch({ type: "checkpointSaved", choice, outcome }));
     }
     case "saveModel": {
-      const { subagent, agent, text, from } = effect;
+      const { subagent, agent, text, seen } = effect;
       return void actions
-        .saveModel(subagent, agent, text, { from })
+        .saveModel(subagent, agent, text, { seen })
         .catch(failed)
         .then((outcome) => dispatch({ type: "modelSaved", subagent, agent, outcome, typed: text }));
     }
@@ -222,7 +222,7 @@ export function ConfigApp({ actions, onQuit }: ConfigAppProps) {
         ) : model.screen === "checkpoint" ? (
           <CheckpointScreen status={model.checkpoint} selected={model.checkRow} view={model.checkView} maxLines={outputBudget(rows, RESERVED_ROWS.checkpoint)} ignored={model.ignoredConfirm} />
         ) : model.screen === "projects" ? (
-          <ProjectsScreen data={model.projects} selected={model.projectRow} maxLines={outputBudget(rows, RESERVED_ROWS.projects)} columns={columns} />
+          <ProjectsScreen data={model.projects} selected={model.projectRow} rows={rows} columns={columns} scroll={model.detailScroll} />
         ) : (
           <HealthScreen health={model.health} maxLines={outputBudget(rows, RESERVED_ROWS.health)} />
         )}

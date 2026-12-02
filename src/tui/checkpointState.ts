@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { readFile } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { CheckStore, COMMON_DIR_ARGS, DEFAULT_GLOBAL_SETTINGS, readGlobalMode, resolveMode, writeGlobalMode, type Mode } from "../checkpoint/store.ts";
@@ -48,7 +48,9 @@ async function insideRepository(cwd: string): Promise<"yes" | "no" | "gitMissing
     return "yes";
   } catch (error) {
     // git itself could not start (ENOENT): that is not the same as a folder outside a repository.
-    return (error as NodeJS.ErrnoException).code === "ENOENT" ? "gitMissing" : "no";
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") return "no";
+    // A missing working folder also fails to spawn with ENOENT, and says nothing about git.
+    return (await stat(cwd).then(() => true, () => false)) ? "gitMissing" : "no";
   }
 }
 

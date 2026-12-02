@@ -11,9 +11,8 @@ export function IgnoredHint({ shown }: { shown?: boolean }) {
   return shown ? <Text>That y came when the prompt was not on screen yet, so nothing was written. Press y again to confirm.</Text> : null;
 }
 
-export function OutputLines({ lines, max, hidden: given }: { lines: OutputLine[]; max?: number; hidden?: number }) {
-  // A caller that capped by wrapped rows passes the lines it kept and how many it dropped.
-  const { shown, hidden } = given !== undefined ? { shown: lines, hidden: given } : max === undefined ? { shown: lines, hidden: 0 } : capLines(lines, max);
+export function OutputLines({ lines, max }: { lines: OutputLine[]; max?: number }) {
+  const { shown, hidden } = max === undefined ? { shown: lines, hidden: 0 } : capLines(lines, max);
   return (
     <Box flexDirection="column">
       {shown.map((line, index) => (

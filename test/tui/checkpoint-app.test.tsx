@@ -524,7 +524,7 @@ describe("factory config Projects screen", () => {
 
   it("lists the registered projects and the config of the selected one, read-only, with its file and the command that changes it", async () => {
     const first = await register("alpha");
-    const second = await register("beta", (c) => (c.reviewers.security = { provider: "codex", model: "gpt-5.5" }));
+    const second = await register("beta", (c) => (c.reviewers.code = { provider: "codex", model: "gpt-5.5" }));
     const before = [await read(first), await read(second), await read(join(root, "projects.json"))];
     const app = open();
     await app.frame(has("> claude-code"));
@@ -540,8 +540,13 @@ describe("factory config Projects screen", () => {
     app.stdin.write("j");
     frame = await app.frame(has("> beta"));
     showsText(frame, `Config file: ${second}`);
-    // An early role: details are cut to the terminal height in wrapped rows, and a temp path of any length wraps.
-    expect(frame).toMatch(/reviewers\.security\s+codex\s+gpt-5\.5/);
+    // The details are cut to the terminal height in wrapped rows (a temp path of any length wraps); d scrolls them.
+    for (let i = 0; i < 20 && !/reviewers\.code\s+codex/.test(frame); i++) {
+      app.stdin.write("d");
+      await new Promise((r) => setTimeout(r, 40));
+      frame = app.lastFrame() ?? "";
+    }
+    expect(frame).toMatch(/reviewers\.code\s+codex\s+gpt-5\.5/);
     expect(frame).not.toContain("coming soon");
     expect([await read(first), await read(second), await read(join(root, "projects.json"))]).toEqual(before);
   });

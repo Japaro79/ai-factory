@@ -11,7 +11,7 @@ import { storedPreset } from "../harness/preset.ts";
 import { AGENTS, harnessInstalled, HARNESS_DIR, type AgentId } from "../harness/rules.ts";
 import type { LauncherEnv } from "../harness/launcher.ts";
 import { setupAgents, storeHarnessSetting } from "../harness/setup.ts";
-import { DEFAULT_SETTINGS_FILE, storedStyle } from "../harness/style.ts";
+import { DEFAULT_SETTINGS_FILE, readHarnessSettings, storedStyle } from "../harness/style.ts";
 
 /**
  * The state layer of `factory config`: plain async actions over the existing setup and doctor functions, with no Ink or
@@ -229,6 +229,8 @@ export interface ModelPreview {
   agent: AgentId;
   from?: string;
   to?: string;
+  /** The raw stored cell as JSON (absent when there is none), so a save can tell the file changed since this preview. */
+  seen?: string;
   changed: boolean;
   outcome: Outcome;
 }
@@ -250,10 +252,15 @@ function storeModel(env: TuiEnv, subagent: string, agent: AgentId, typed: string
   );
 }
 
+/** The stored value of one cell exactly as the file holds it (undefined when absent). */
+const rawCell = (settings: Record<string, any>, subagent: string, agent: AgentId): unknown => settings?.agents?.[subagent]?.[agent];
+
 /** The dry run of saving one model: what changes and in which file, writing nothing. */
 export async function previewModel(env: TuiEnv, subagent: string, agent: AgentId, typed: string): Promise<ModelPreview> {
   const file = settingsFileOf(env);
-  const from = (await agentModels(file))[subagent]?.[agent];
+  const raw = rawCell(await readHarnessSettings(file), subagent, agent);
+  const from = typeof raw === "string" ? raw : undefined;
+  const seen = JSON.stringify(raw);
   const to = modelValue(typed);
   let changed = false;
   const outcome = await capture(async (out) => {
@@ -262,7 +269,7 @@ export async function previewModel(env: TuiEnv, subagent: string, agent: AgentId
     if (!changed) out(`Nothing to change: ${subagent} already uses ${from ?? "the default"} for ${agent}.`);
     return 0;
   });
-  return { file, subagent, agent, from, to, changed, outcome };
+  return { file, subagent, agent, from, to, seen, changed, outcome };
 }
 
 /** A save result; `stale` is a fresh preview when the cell changed since the preview the save was confirmed on (nothing was written). */
@@ -275,11 +282,11 @@ class StaleCell extends Error {}
  * value the confirmed preview showed), a cell that changed since then is not overwritten: nothing is written and a fresh
  * preview comes back instead. The check reads the very settings the write is merged into.
  */
-export async function saveModel(env: TuiEnv, subagent: string, agent: AgentId, typed: string, expected?: { from?: string }): Promise<SavedModel> {
+export async function saveModel(env: TuiEnv, subagent: string, agent: AgentId, typed: string, expected?: { seen?: string }): Promise<SavedModel> {
   let outside = false;
   const guard = expected && ((settings: Record<string, any>) => {
-    const now = settings?.agents?.[subagent]?.[agent];
-    if ((typeof now === "string" ? now : undefined) !== expected.from) throw new StaleCell();
+    // The raw value, so a cell edited outside to a number, null or an object is a change too.
+    if (JSON.stringify(rawCell(settings, subagent, agent)) !== expected.seen) throw new StaleCell();
   });
   const outcome = await capture(async (out) => {
     try {
@@ -403,7 +410,7 @@ export interface TuiActions {
   loadHealth(): Promise<Outcome>;
   loadModels(): Promise<Loaded<ModelsTable>>;
   previewModel(subagent: string, agent: AgentId, typed: string): Promise<ModelPreview>;
-  saveModel(subagent: string, agent: AgentId, typed: string, expected?: { from?: string }): Promise<SavedModel>;
+  saveModel(subagent: string, agent: AgentId, typed: string, expected?: { seen?: string }): Promise<SavedModel>;
   loadRoles(): Promise<Loaded<ProjectRoles[]>>;
   /** The registered projects with their configs, read-only; never rejects, and one bad project never hides the others. */
   loadProjects(): Promise<Loaded<{ registry: string; projects: ProjectRoles[] }>>;

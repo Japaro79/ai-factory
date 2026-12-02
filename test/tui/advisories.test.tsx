@@ -342,3 +342,123 @@ describe("follow-ups of later reviews", () => {
     expect(frame).not.toContain("git is not installed");
   });
 });
+
+describe("verifier corrections", () => {
+  it("B1: a default cell edited outside to a non-string value (5, null, an object) between preview and y is not overwritten", async () => {
+    for (const outside of [5, null, { x: 1 }]) {
+      await writeFile(settingsFile(), JSON.stringify({ agents: { "factory-writer-x": { "claude-code": "a" } } }));
+      const app = open();
+      await selectCell(app, "factory-builder");
+      app.stdin.write(ENTER);
+      await app.frame(has("Model for factory-builder"));
+      app.stdin.write("haiku");
+      await app.frame(has("haiku_"));
+      app.stdin.write(ENTER);
+      await app.frame(has("Press y to save it"));
+      const text = JSON.stringify({ agents: { "factory-builder": { "claude-code": outside } } });
+      await writeFile(settingsFile(), text);
+      app.stdin.write("y");
+      await app.frame(hasWrapped("changed since the preview"));
+      expect(await readFile(settingsFile(), "utf8")).toBe(text);
+      expect(await tree(join(root, "backups"))).toEqual([]);
+      cleanup();
+    }
+  });
+
+  it("B2: the Projects screen never exceeds the terminal rows at 80 and 100 columns, with spaces and wide characters in the paths", async () => {
+    const example = await readFile("examples/project.json", "utf8");
+    const configPath = join(root, "project.json");
+    await writeFile(configPath, example);
+    const spaced = `${root}/${Array.from({ length: 40 }, (_, i) => `dir ${i}`).join("/")}`;
+    await writeFile(join(root, "projects.json"), JSON.stringify({ projects: [{ name: "spaces", repoPath: spaced, configPath }, { name: "cjk", repoPath: `${root}/${"漢字".repeat(150)}`, configPath }, { name: "plain", repoPath: `${root}/${"x".repeat(600)}`, configPath }] }));
+    for (const columns of [80, 100]) {
+      for (const pick of [0, 1, 2]) {
+        const stdout = new Tty(columns, 24);
+        const stdin = new In();
+        const instance = inkRender(<ConfigApp actions={bindActions(env)} />, { stdout: stdout as never, stdin: stdin as never, stderr: new Tty(columns, 24) as never, debug: true, interactive: true, exitOnCtrlC: false, patchConsole: false });
+        const last = () => (stdout.frames.at(-1) ?? "").replace(/\u001B\[[0-9;?]*[A-Za-z]/g, "");
+        const until = async (check: () => boolean) => {
+          for (const deadline = Date.now() + 8000; !check(); await new Promise((r) => setTimeout(r, 15))) if (Date.now() > deadline) throw new Error(`never observed:\n${last()}`);
+        };
+        try {
+          await until(() => last().includes("claude-code"));
+          stdin.write("4");
+          await until(() => last().includes("Up/Down"));
+          for (let i = 0; i < pick; i++) {
+            stdin.write("j");
+            await new Promise((r) => setTimeout(r, 60));
+          }
+          await new Promise((r) => setTimeout(r, 150));
+          const lines = last().replace(/\n$/, "").split("\n");
+          expect(lines.length, `columns ${columns} project ${pick}`).toBeLessThanOrEqual(24);
+          expect(last()).toContain("Up/Down");
+        } finally {
+          instance.unmount();
+        }
+      }
+    }
+  });
+
+  it("A4: d and u scroll the project details, so every line can be reached", async () => {
+    const example = await readFile("examples/project.json", "utf8");
+    const configPath = join(root, "project.json");
+    await writeFile(configPath, example);
+    await writeFile(join(root, "projects.json"), JSON.stringify({ projects: [{ name: "p", repoPath: `${root}/${"x".repeat(500)}`, configPath }] }));
+    const app = open();
+    await app.frame(has("> claude-code"));
+    app.stdin.write("4");
+    let frame = await app.frame(hasWrapped("d/u scroll the details"));
+    expect(frame).not.toContain("memory.lessonWriter");
+    for (let i = 0; i < 30 && !frame.includes("memory.lessonWriter"); i++) {
+      app.stdin.write("d");
+      await new Promise((r) => setTimeout(r, 40));
+      frame = app.lastFrame() ?? "";
+    }
+    expect(frame).toContain("memory.lessonWriter");
+    for (let i = 0; i < 30; i++) app.stdin.write("u");
+    await app.frame(hasWrapped("Repository:"));
+  });
+
+  it("A1: a working folder that no longer exists is not reported as git missing", async () => {
+    const gone = join(root, "gone");
+    const app = open(bindActions({ ...env, cwd: gone }));
+    await app.frame(has("> claude-code"));
+    app.stdin.write("3");
+    const frame = await app.frame(has("Not inside a git repository"));
+    expect(frame).not.toContain("git is not installed");
+  });
+
+  it("A2: a prompt is matched with its spaces, not with the spaces removed", () => {
+    expect(isPaintedWrite("  > b  Pressytosaveit  opus")).toBe(false);
+    expect(isPaintedWrite("C:/Presstorunit/x")).toBe(false);
+    expect(isPaintedWrite("Press   y to\n  run it")).toBe(true);
+  });
+});
+
+class In extends EventEmitter {
+  isTTY = true;
+  data: string | null = null;
+  setEncoding() {} setRawMode() {} resume() {} pause() {} ref() {} unref() {}
+  read() {
+    const data = this.data;
+    this.data = null;
+    return data;
+  }
+  write(data: string) {
+    this.data = data;
+    this.emit("readable");
+    this.emit("data", data);
+  }
+}
+class Tty extends EventEmitter {
+  isTTY = true;
+  frames: string[] = [];
+  constructor(public columns: number, public rows: number) {
+    super();
+  }
+  write(chunk: unknown, callback?: () => void) {
+    this.frames.push(String(chunk));
+    callback?.();
+    return true;
+  }
+}

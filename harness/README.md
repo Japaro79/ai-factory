@@ -107,8 +107,8 @@ The Projects screen lists the registered projects (the registry behind `factory 
 its config file, repository, target, checks, limits and the AI per role, read through the same config loader. It is
 read-only: edit the config file by hand; `factory init --repo <repo> --force` is offered only when the registry
 points at the file init writes for that repository (`.factory/project.json`), not for one added with `--config`. Names
-and paths with control characters are shown escaped on one line (the roles view of Models too), and a long path that
-wraps is counted in rows, so the screen keeps its height. A registry or a config
+and paths with control characters are shown escaped on one line (the roles view of Models too), and the screen cuts its own rows to the terminal (wide
+characters count double, long paths wrap), so it keeps its height; `d` and `u` scroll the details when they are cut. A registry or a config
 that cannot be read is reported by kind of problem only, never with text from the file, and one broken project does not
 hide the others.
 
