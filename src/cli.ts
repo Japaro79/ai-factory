@@ -61,7 +61,8 @@ Usage:
                                               here). Run "factory check" for its options.
   factory config                              Terminal UI over the factory settings: agents (install, sync, uninstall,
                                               each previewed as a dry run first), subagent models, the AI per role
-                                              (read-only) and health. Needs a terminal.
+                                              (read-only), the Checkpoint switch (global or repository, previewed
+                                              first), the registered projects (read-only) and health. Needs a terminal.
   factory mcp                                 Serve the lessons and per-project session memory over MCP (stdio).
   factory memory export [--project <p>] [--file <f>]  Write the notes (all, or one project's) and every lesson as
                                               JSON lines to stdout, or to a new file (never overwritten).
