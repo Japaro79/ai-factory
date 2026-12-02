@@ -2,7 +2,7 @@ import { Box, Text } from "ink";
 import { checkChoices, type CheckChoice, type CheckpointPreview, type CheckpointStatus } from "../checkpointState.ts";
 import { windowAround } from "../navigation.ts";
 import type { Loaded, Outcome } from "../state.ts";
-import { OutputLines } from "./OutputLines.tsx";
+import { IgnoredHint, OutputLines } from "./OutputLines.tsx";
 
 /** Where the Checkpoint screen is: the status and switches, a running step, the preview of a switch or its result. */
 export type CheckView =
@@ -17,13 +17,15 @@ export interface CheckpointScreenProps {
   view: CheckView;
   /** The most rows an output shows, so the prompt under it stays on screen. */
   maxLines?: number;
+  /** A y was ignored because the prompt was not painted yet. */
+  ignored?: boolean;
 }
 
 const shown = (value: string | undefined) => value ?? "unset";
 const label = (choice: CheckChoice) => `Switch ${choice.mode} ${choice.scope === "repo" ? "for this repository" : "globally"}`;
 
 /** The effective Checkpoint mode and where it comes from, the global and per-repository switches, and their editor. */
-export function CheckpointScreen({ status, selected, view, maxLines }: CheckpointScreenProps) {
+export function CheckpointScreen({ status, selected, view, maxLines, ignored }: CheckpointScreenProps) {
   switch (view.kind) {
     case "busy":
       return <Text>{view.message}</Text>;
@@ -36,7 +38,12 @@ export function CheckpointScreen({ status, selected, view, maxLines }: Checkpoin
           <Text>File: {preview.file}</Text>
           <Text>{"A backup is taken first; undo with factory setup restore <id>."}</Text>
           <OutputLines lines={preview.outcome.lines} max={maxLines} />
-          {ready ? <Text color="yellow">Press y to switch it; any other key cancels.</Text> : <Text>Nothing to switch. Press any key to go back.</Text>}
+          {ready ? (
+            <>
+              <Text color="yellow">Press y to switch it; any other key cancels.</Text>
+              <IgnoredHint shown={ignored} />
+            </>
+          ) : <Text>Nothing to switch. Press any key to go back.</Text>}
         </Box>
       );
     }
@@ -62,7 +69,7 @@ export function CheckpointScreen({ status, selected, view, maxLines }: Checkpoin
     <Box flexDirection="column">
       <Text bold>{`Checkpoint: ${s.mode.on ? "on" : "off"} (decided by ${s.mode.decidedBy})`}</Text>
       <Text>{`Global:      ${shown(s.global)}  (${s.globalFile})`}</Text>
-      {s.repoRoot ? <Text>{`Repository:  ${shown(s.repo)}  (${s.repoFile})`}</Text> : <Text>Not inside a git repository: only the global switch is available.</Text>}
+      {s.repoRoot ? <Text>{`Repository:  ${shown(s.repo)}  (${s.repoFile})`}</Text> : <Text>{s.gitMissing ? "git is not installed or not on PATH, so repositories cannot be checked: only the global switch is available." : "Not inside a git repository: only the global switch is available."}</Text>}
       {s.globalProblem && <Text color="red">{s.globalProblem}</Text>}
       <Text dimColor>An explicit off anywhere wins; then an explicit on; nobody choosing means on.</Text>
       <Box flexDirection="column" marginTop={1}>

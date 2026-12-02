@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { readFile } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { CheckStore, COMMON_DIR_ARGS, DEFAULT_GLOBAL_SETTINGS, readGlobalMode, resolveMode, writeGlobalMode, type Mode } from "../checkpoint/store.ts";
@@ -31,6 +31,8 @@ export interface CheckpointStatus {
   /** The directory `factory config` started in when it is inside a repository, and the file its switch lives in. */
   repoRoot?: string;
   repoFile?: string;
+  /** git could not be run at all (not installed or not on PATH), so no repository can be found. */
+  gitMissing?: boolean;
 }
 
 const valid = (value: string | undefined): "on" | "off" | undefined => (value === "on" || value === "off" ? value : undefined);
@@ -40,12 +42,15 @@ const globalFileOf = (env: TuiEnv) => env.checkSettings ?? DEFAULT_GLOBAL_SETTIN
  * Whether `cwd` is inside a repository, decided by the very git call CheckStore makes (made quietly here, so git's error
  * never reaches the screen): a bare repository and the git directory itself count, as they do for `factory check`.
  */
-async function insideRepository(cwd: string): Promise<boolean> {
+async function insideRepository(cwd: string): Promise<"yes" | "no" | "gitMissing"> {
   try {
     await promisify(execFile)("git", COMMON_DIR_ARGS, { cwd });
-    return true;
-  } catch {
-    return false;
+    return "yes";
+  } catch (error) {
+    // git itself could not start (ENOENT): that is not the same as a folder outside a repository.
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") return "no";
+    // A missing working folder also fails to spawn with ENOENT, and says nothing about git.
+    return (await stat(cwd).then(() => true, () => false)) ? "gitMissing" : "no";
   }
 }
 
@@ -78,9 +83,10 @@ export async function loadCheckpoint(env: TuiEnv): Promise<CheckpointStatus> {
   const globalFile = globalFileOf(env);
   const globalProblem = await globalProblemOf(globalFile);
   const repoRoot = env.cwd ?? process.cwd();
-  if (!(await insideRepository(repoRoot))) {
+  const inside = await insideRepository(repoRoot);
+  if (inside !== "yes") {
     const global = await readGlobalMode(globalFile);
-    return { mode: resolveMode(undefined, global), global: valid(global), globalFile, ...(globalProblem && { globalProblem }) };
+    return { mode: resolveMode(undefined, global), global: valid(global), globalFile, ...(globalProblem && { globalProblem }), ...(inside === "gitMissing" && { gitMissing: true }) };
   }
   const store = new CheckStore(repoRoot, globalFile);
   const { repo, global } = await store.scopes();

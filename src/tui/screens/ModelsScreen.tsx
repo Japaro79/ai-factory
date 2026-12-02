@@ -1,8 +1,8 @@
 import { Box, Text } from "ink";
 import type { AgentId } from "../../harness/rules.ts";
-import { windowAround } from "../navigation.ts";
+import { escapeControl, windowAround } from "../navigation.ts";
 import type { Loaded, ModelPreview, ModelsTable, Outcome, OutputLine, ProjectRoles } from "../state.ts";
-import { OutputLines } from "./OutputLines.tsx";
+import { IgnoredHint, OutputLines } from "./OutputLines.tsx";
 
 /**
  * Where the Models screen is: the subagent table, the AI per factory role (read-only), the inline editor of one model,
@@ -25,6 +25,8 @@ export interface ModelsScreenProps {
   view: ModelsView;
   /** The most rows a list or an output shows, so the prompt under it stays on screen. */
   maxLines?: number;
+  /** A y was ignored because the prompt was not painted yet. */
+  ignored?: boolean;
 }
 
 const CELL = 22;
@@ -75,7 +77,10 @@ export function ModelsScreen(props: ModelsScreenProps) {
           <Text>{"A backup is taken first; undo with factory setup restore <id>."}</Text>
           <OutputLines lines={preview.outcome.lines} max={props.maxLines} />
           {ready ? (
-            <Text color="yellow">Press y to save it; any other key cancels.</Text>
+            <>
+              <Text color="yellow">Press y to save it; any other key cancels.</Text>
+              <IgnoredHint shown={props.ignored} />
+            </>
           ) : (
             <Text color={preview.outcome.code === 0 ? undefined : "red"}>Nothing to save. Press any key to go back.</Text>
           )}
@@ -110,7 +115,7 @@ function ModelsTableView({ table, selected, column, maxLines, notice }: ModelsSc
     return (
       <Box flexDirection="column">
         <Text bold>{`Subagent models (${file})`}</Text>
-        <Text color="red">{problem}</Text>
+        <Text color="red">{escapeControl(problem)}</Text>
         <Text dimColor>Models cannot be shown or edited until the file is fixed. Fix it by hand, then open factory config again. p still shows the AI per factory role.</Text>
       </Box>
     );
@@ -152,7 +157,8 @@ function RolesView({ roles, maxLines }: { roles?: Loaded<ProjectRoles[]>; maxLin
       const width = Math.max(0, ...(project.roles ?? []).map((r) => r.role.length)) + 2;
       for (const r of project.roles ?? []) lines.push({ text: `  ${r.role.padEnd(width)}${r.provider.padEnd(8)}${r.model}`, error: false });
     }
-    return lines;
+    // Names, paths and models come from the registry and the configs: control characters are shown as escapes.
+    return lines.map((line) => ({ ...line, text: escapeControl(line.text) }));
   };
   const content = body();
   return (

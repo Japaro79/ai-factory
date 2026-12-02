@@ -540,6 +540,12 @@ describe("factory config Projects screen", () => {
     app.stdin.write("j");
     frame = await app.frame(has("> beta"));
     showsText(frame, `Config file: ${second}`);
+    // The details are cut to the terminal height in wrapped rows (a temp path of any length wraps); d scrolls them.
+    for (let i = 0; i < 20 && !/reviewers\.code\s+codex/.test(frame); i++) {
+      app.stdin.write("d");
+      await new Promise((r) => setTimeout(r, 40));
+      frame = app.lastFrame() ?? "";
+    }
     expect(frame).toMatch(/reviewers\.code\s+codex\s+gpt-5\.5/);
     expect(frame).not.toContain("coming soon");
     expect([await read(first), await read(second), await read(join(root, "projects.json"))]).toEqual(before);
