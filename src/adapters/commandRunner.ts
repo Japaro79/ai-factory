@@ -43,13 +43,12 @@ const RUNNABLE_EXTENSIONS = [".exe", ".cmd", ".bat"];
 /**
  * The file `command` names in the absolute PATH folders, or undefined when none has it. Unlike `where`, which looks in
  * the current folder first, it never reads the current folder: empty, `.` and other relative PATH entries are skipped,
- * so a `claude.cmd` planted in the working folder cannot run. On Windows each folder is tried, in PATH order, with the
- * PATHEXT extensions (default `.COM;.EXE;.BAT;.CMD`) the runner can start: .exe, .cmd and .bat.
+ * so a `claude.cmd` planted in the working folder cannot run. On Windows each folder (see `pathEntryFolders`) is tried,
+ * in PATH order, with the PATHEXT extensions (default `.COM;.EXE;.BAT;.CMD`) the runner can start: .exe, .cmd and .bat.
  */
 export async function resolveOnPath(command: string, env: NodeJS.ProcessEnv, platform: NodeJS.Platform): Promise<string | undefined> {
   const windows = platform === "win32";
-  const pathApi = windows ? win32 : posix;
-  const folders = ((windows ? (env.PATH ?? env.Path) : env.PATH) ?? "").split(pathApi.delimiter).filter((f) => f !== "" && pathApi.isAbsolute(f));
+  const folders = pathEntryFolders((windows ? (env.PATH ?? env.Path) : env.PATH) ?? "", platform);
   const names = windows
     ? (env.PATHEXT ?? env.Pathext ?? ".COM;.EXE;.BAT;.CMD")
         .split(";")
@@ -64,6 +63,43 @@ export async function resolveOnPath(command: string, env: NodeJS.ProcessEnv, pla
     }
   }
   return undefined;
+}
+
+/** A Windows path that names one place whatever the current drive: `X:\` or `X:/`, or a UNC or `\\?\` path (exactly two slashes, then a non-slash: three or more collapse to a drive-rooted path). */
+export const isFullyQualifiedWindowsPath = (path: string): boolean => /^(?:[a-zA-Z]:[\\/]|[\\/]{2}[^\\/])/.test(path);
+
+/**
+ * The folders of a PATH value that a lookup may search, in order; empty and relative entries are skipped. Quotes are
+ * special only on Windows (on POSIX they are legal path characters, so nothing is stripped there). On Windows an
+ * entry may be wrapped in one pair of double quotes: the pair is stripped and the entry counts only when it is then
+ * fully qualified, because a drive-rooted `\x\bin` or `/x/bin` follows the current drive. An entry with any other
+ * quote is skipped, and an unquoted entry keeps the plain absolute rule. A POSIX host that simulates Windows, as the
+ * tests do, also takes its own absolute paths as fully qualified.
+ */
+export function pathEntryFolders(raw: string, platform: NodeJS.Platform): string[] {
+  if (platform !== "win32") return raw.split(posix.delimiter).filter((f) => f !== "" && posix.isAbsolute(f));
+  const qualified = (f: string) => isFullyQualifiedWindowsPath(f) || (process.platform !== "win32" && posix.isAbsolute(f));
+  return raw.split(win32.delimiter).flatMap((entry) => {
+    const quoted = entry.length >= 2 && entry.startsWith('"') && entry.endsWith('"');
+    const folder = quoted ? entry.slice(1, -1) : entry;
+    if (folder === "" || folder.includes('"')) return [];
+    return (quoted ? qualified(folder) : win32.isAbsolute(folder)) ? [folder] : [];
+  });
+}
+
+/**
+ * An absolute path to `file` in the Windows System32 folder, never a bare name: Node resolves a bare program name by
+ * looking in the current folder first, so a planted copy there could run. The Windows folder is `SystemRoot`, else
+ * `windir`, taken only when fully qualified (a drive-rooted `\x` follows the current drive), else `C:\Windows`.
+ */
+export function windowsSystem32Path(file: string, env: NodeJS.ProcessEnv): string {
+  const root = [env.SystemRoot, env.windir].find((value) => value !== undefined && isFullyQualifiedWindowsPath(value)) ?? "C:\\Windows";
+  return win32.join(root, "System32", file);
+}
+
+/** The command interpreter to start for a `.cmd` or `.bat`: a fully qualified `ComSpec`, else the System32 `cmd.exe`. */
+export function cmdExePath(env: NodeJS.ProcessEnv): string {
+  return env.ComSpec !== undefined && isFullyQualifiedWindowsPath(env.ComSpec) ? env.ComSpec : windowsSystem32Path("cmd.exe", env);
 }
 
 /**
@@ -81,7 +117,7 @@ async function startLine(command: string, args: string[]): Promise<{ file: strin
   if (!file) throw new Error(`${command} not found as an .exe, .cmd or .bat on PATH`);
   if (extname(file).toLowerCase() === ".exe") return { file, args, verbatim: false };
   const line = [file, ...args].map(cmdQuote).join(" ");
-  return { file: process.env.ComSpec ?? "cmd.exe", args: ["/d", "/v:off", "/s", "/c", `"${line}"`], verbatim: true };
+  return { file: cmdExePath(process.env), args: ["/d", "/v:off", "/s", "/c", `"${line}"`], verbatim: true };
 }
 
 /** The default runner: execFile, never a shell string, started as `startLine` describes. */

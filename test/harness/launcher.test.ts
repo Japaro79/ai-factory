@@ -74,7 +74,7 @@ describe("setup installs the launcher (S1, S2, S3, S4)", () => {
   it("works for every preset, install and sync", async () => {
     for (const preset of ["full", "minimal", "rules"]) {
       await rm(bin(".local"), { recursive: true, force: true });
-      const code = await setupAgents({ action: "install", agentList: "codex", dryRun: false, home, backups: new Backups(join(root, "backups")), preset, planOptions: planOptions(), launcher: launcherEnv(bin(".local", "bin")), out: () => {}, err: () => {} });
+      const code = await setupAgents({ action: "install", dryRun: false, home, backups: new Backups(join(root, "backups")), preset, planOptions: planOptions(), launcher: launcherEnv(bin(".local", "bin")), out: () => {}, err: () => {} });
       expect(code).toBe(0);
       expect((await folderFiles(bin(".local", "bin"))).sort()).toEqual([...names].sort());
     }
@@ -147,6 +147,30 @@ describe("setup installs the launcher (S1, S2, S3, S4)", () => {
     expect(fresh).toContain(checkout.replace(/\\/g, "/"));
     expect(fresh).not.toContain("other checkout");
     expect(out.some((l) => l.includes("kept modified"))).toBe(false);
+  });
+
+  describe("with PATH entries wrapped in double quotes (sync and doctor read PATH the same way)", () => {
+    // Quotes only mean something on Windows; elsewhere the entry stays plain, and both commands must still agree.
+    const quoted = (...folders: string[]): LauncherEnv => launcherEnv(...folders.map((f) => (windows ? `"${f}"` : f)));
+    const npmFolder = () => (windows ? bin("AppData", "Roaming", "npm") : bin("bin"));
+
+    it("a stale launcher of ours in a quoted npm folder is rewritten in place by sync, then doctor is ok", async () => {
+      const npm = npmFolder();
+      await run("install", launcherEnv(npm), "codex", false, join(root, "other checkout"));
+      const file = join(npm, windows ? "factory-launcher.mjs" : "factory");
+      expect(await readFile(file, "utf8")).toContain("other checkout");
+      expect(await run("sync", quoted(npm))).toBe(0);
+      expect(await readFile(file, "utf8")).not.toContain("other checkout");
+      expect(await folderFiles(bin(".local", "bin"))).toEqual([]);
+      expect(await doctor(quoted(npm))).toMatchObject({ status: "ok" });
+    });
+
+    it("a quoted .local/bin is on PATH for sync and for doctor alike", async () => {
+      expect(await run("install", quoted(bin(".local", "bin")))).toBe(0);
+      expect(out.some((l) => l.includes("is not on PATH"))).toBe(false);
+      expect((await folderFiles(bin(".local", "bin"))).sort()).toEqual([...names].sort());
+      expect(await doctor(quoted(bin(".local", "bin")))).toMatchObject({ status: "ok" });
+    });
   });
 
   it("a launcher edited by hand is kept as modified by sync", async () => {
