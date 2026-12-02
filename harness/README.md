@@ -221,6 +221,11 @@ and `factory gate capture` validates its result and seals a passed change. The p
 without one it blocks the commit, unless `.factory/gate.json` sets `"strict": false`, which only warns. The subagents
 read only the change file the task names, never the live worktree.
 
+Codex has no subagent files, so `factory setup install` and `factory setup sync` give it no `check-*` or `check-gate`
+subagents (and print a line saying so). The Codex session runs each task printed by `factory check review` or
+`factory gate review` itself, reading only the change file the task names, and hands the results back with
+`factory check capture` or `factory gate capture`.
+
 Each block sits between `<!-- ai-factory:<name> -->` markers in the agent's instruction file (`~/.claude/CLAUDE.md`,
 `~/.codex/AGENTS.md`, `~/.config/opencode/AGENTS.md`), and Antigravity gets one always-on rule file per block in
 `~/.gemini/config/rules/`. Text outside our markers is never touched, and every file is backed up before it changes.

@@ -66,6 +66,34 @@ describe("setup install (previous behavior kept)", () => {
   });
 });
 
+const CODEX_NOTE =
+  "codex: no check-*/check-gate subagents (Codex has no subagent files); the Codex session runs each task printed by `factory check review` / `factory gate review` itself, reading only the change file the task names, then hands results back with `factory check capture` / `factory gate capture`.";
+
+describe("setup Codex check limitation note", () => {
+  it("prints the note once on install, and not for other agents", async () => {
+    expect(await run("install", "codex,claude-code")).toBe(0);
+    expect(out.filter((l) => l === CODEX_NOTE)).toHaveLength(1);
+    out = [];
+    expect(await run("install", "claude-code,opencode")).toBe(0);
+    expect(out.join("\n")).not.toContain("check-gate");
+  });
+
+  it("prints the note on sync when Codex has the harness, and on --dry-run", async () => {
+    await run("install", "codex");
+    out = [];
+    expect(await run("sync")).toBe(0);
+    expect(out.filter((l) => l === CODEX_NOTE)).toHaveLength(1);
+    out = [];
+    expect(await run("install", "codex", true)).toBe(0);
+    expect(out.filter((l) => l === CODEX_NOTE)).toHaveLength(1);
+  });
+
+  it("writes no extra files for Codex", async () => {
+    await run("install", "codex");
+    expect(await exists(".codex/agents")).toBe(false);
+  });
+});
+
 describe("setup sync", () => {
   it("refreshes only the agents that already have the harness and never installs a new one", async () => {
     await run("install", "claude-code");
@@ -87,7 +115,7 @@ describe("setup sync", () => {
     await run("install", "codex");
     out = [];
     expect(await run("sync")).toBe(0);
-    expect(out).toEqual(["codex: up to date"]);
+    expect(out).toEqual(["codex: up to date", CODEX_NOTE]);
   });
 
   it("detects Antigravity by its rule files", async () => {
@@ -357,9 +385,10 @@ describe("setup registers the memory server in Claude Code", () => {
     expect(await run("install", "codex,opencode,antigravity")).toBe(0);
     expect(calls).toEqual([]);
     expect(pathChecks).toEqual([]);
-    expect(out).toHaveLength(3);
+    expect(out).toHaveLength(4);
+    expect(out[1]).toBe(CODEX_NOTE);
     for (const [i, agent] of ["codex", "opencode", "antigravity"].entries()) {
-      expect(out[i]).toMatch(new RegExp(`^${agent}: \\d+ file\\(s\\) changed, backup \\S+ \\(undo: factory setup restore \\S+\\)$`));
+      expect(out[i === 0 ? 0 : i + 1]).toMatch(new RegExp(`^${agent}: \\d+ file\\(s\\) changed, backup \\S+ \\(undo: factory setup restore \\S+\\)$`));
     }
     expect(await readFile(claudeJson(), "utf8")).toBe(ORIGINAL);
   });
