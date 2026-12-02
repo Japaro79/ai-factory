@@ -1,5 +1,6 @@
 import type { Plan, PlanRecord, Platform } from "../domain/plan.ts";
-import type { BuildReport, DiffSummary, Lesson, ReviewLens, ReviewVerdict, Spec, Task } from "../domain/types.ts";
+import type { PhaseRunState } from "../domain/phases.ts";
+import type { BuildReport, DiffSummary, Lesson, ReviewLens, ReviewVerdict, Spec, Task, TaskOutcome } from "../domain/types.ts";
 
 /** Result of an agent call: the typed output plus what it cost. */
 export interface AgentResult<T> {
@@ -120,4 +121,20 @@ export interface PlanStore {
   save(record: PlanRecord): Promise<void>;
   load(id: string): Promise<PlanRecord | undefined>;
   list(): Promise<PlanRecord[]>;
+}
+
+/** Merges a pull request. Called only after the code policy (`mergeDecision`) allowed it. */
+export interface Merger {
+  merge(prUrl: string): Promise<void>;
+}
+
+/** Persists where the phase run is, per project repo. */
+export interface PhaseStateStore {
+  load(repoPath: string): Promise<PhaseRunState | undefined>;
+  save(repoPath: string, state: PhaseRunState): Promise<void>;
+}
+
+/** Runs one phase through the factory pipeline (spec, build, checks, reviews, approval, risk gate, PR). */
+export interface PhaseTaskRunner {
+  run(phase: { id: string; title: string; goal: string; tasks: string[] }): Promise<TaskOutcome>;
 }

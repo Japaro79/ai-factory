@@ -55,6 +55,9 @@ describe("runTask", () => {
       risk: { level: "low", reasons: [] },
       rounds: 1,
       costUsd: 3,
+      checksPassed: true,
+      verdicts: [passing("security"), passing("ux"), passing("ui"), passing("code")].map((r) => ({ lens: r.lens, summary: "ok", findings: [] })),
+      missingLenses: [],
     });
     expect(d.workspaces.files.get("odd/tasks/factory-issue-7.md")).toContain("# Spec");
     expect(d.workspaces.commits).toEqual(["docs(spec): add factory spec for issue #7", "feat: Make the save button green (#7) [round 1]"]);
@@ -103,7 +106,15 @@ describe("runTask", () => {
     ]);
     const outcome = await runTask(7, deps({ builder, checks }), settings);
     expect(builder.feedbackPerRound[1]).toEqual(["[tests] Test command failed:\nExpected green"]);
-    expect(outcome).toMatchObject({ approved: true, rounds: 2 });
+    expect(outcome).toMatchObject({ approved: true, rounds: 2, checksPassed: true });
+  });
+
+  it("reports failing checks and a missing reviewer verdict in the outcome for the merge policy", async () => {
+    const checks = new ScriptedChecks([{ passed: false, output: "red" }]);
+    const d = deps({ checks, reviewers: [passing("security"), new ScriptedReviewer("ux", [new Error("down")]), passing("ui"), passing("code")] });
+    const outcome = await runTask(7, d, { ...settings, maxRounds: 1 });
+    expect(outcome).toMatchObject({ status: "pr-opened", approved: false, checksPassed: false, missingLenses: ["ux"] });
+    expect(outcome.status === "pr-opened" && outcome.verdicts.map((v) => v.lens)).toEqual(["security", "ui", "code"]);
   });
 
   it("stops after maxRounds and opens a draft PR listing unresolved findings", async () => {
