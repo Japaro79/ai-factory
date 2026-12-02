@@ -1,6 +1,8 @@
 node_modules/
 .factory/
 *.log
+# Claude Code agent worktrees: full checkouts that git would otherwise see as nested repositories
+.claude/worktrees/
 
 # Personal, never published: your notes, Gentle AI skill registry
 TODO.md
