@@ -41,8 +41,8 @@ describe("version computation over commit lists", () => {
   it("accepts the hyphen form, and only in the trailing footer block", () => {
     expect(entries(commit("fix: a", "BREAKING-CHANGE: b"))[0]).toMatchObject({ breaking: true, breakingNote: "b" });
     expect(entries(commit("fix: a", "Why.\n\nCloses #1\nBREAKING CHANGE: b"))[0]).toMatchObject({ breaking: true });
-    // In the middle of the body, or in prose, it is not a footer.
-    expect(entries(commit("fix: a", "Intro.\n\nBREAKING CHANGE: b\n\nMore prose."))[0]?.breaking).toBe(false);
+    // In prose it is not a footer; in a trailer paragraph it counts wherever it sits.
+    expect(entries(commit("fix: a", "Intro.\n\nBREAKING CHANGE: b\n\nMore prose."))[0]).toMatchObject({ breaking: true, breakingNote: "b" });
     expect(entries(commit("fix: a", "Prose first\nBREAKING CHANGE: b"))[0]?.breaking).toBe(false);
     expect(entries(commit("fix: a", "We said BREAKING CHANGE: b in prose"))[0]?.breaking).toBe(false);
     expect(entries(commit("fix: a", "Closes #1\r\nBREAKING CHANGE: crlf"))[0]).toMatchObject({ breaking: true, breakingNote: "crlf" });
@@ -201,6 +201,41 @@ describe("prepareRelease in a temporary git repository", () => {
     expect(pkgVersion()).toBe("0.1.0");
     expect(readdirSync(dir)).not.toContain("release-notes");
     expect(g("status", "--porcelain")).toBe("");
+  });
+
+  it("a Reapply after a Revert counts the feature again; Revert, Reapply, Revert ends reverted", () => {
+    commitFile("feat: add x");
+    const x = g("rev-parse", "HEAD").trim();
+    commitFile('Revert "feat: add x"', `This reverts commit ${x}.`);
+    expect(() => prepareRelease({ cwd: dir, dryRun: true, now })).toThrow("Nothing to release");
+    const r1 = g("rev-parse", "HEAD").trim();
+    commitFile('Reapply "feat: add x"', `This reverts commit ${r1}.`);
+    expect(prepareRelease({ cwd: dir, dryRun: true, now })).toMatchObject({ version: "0.2.0", level: "minor" });
+    const r2 = g("rev-parse", "HEAD").trim();
+    commitFile('Revert "Reapply "feat: add x""', `This reverts commit ${r2}.`);
+    expect(() => prepareRelease({ cwd: dir, dryRun: true, now })).toThrow("Nothing to release");
+  });
+
+  it("a Reapply without a sha in the body pairs with the matching Revert by subject", () => {
+    commitFile("feat: add x");
+    commitFile('Revert "feat: add x"');
+    commitFile('Reapply "feat: add x"');
+    expect(prepareRelease({ cwd: dir, dryRun: true, now })).toMatchObject({ version: "0.2.0", level: "minor" });
+  });
+
+  it.each([
+    ["Signed-off-by", "BREAKING CHANGE: x is gone\n\nSigned-off-by: A <a@example.com>"],
+    ["a Co-Authored-By paragraph", "BREAKING CHANGE: x is gone\n\nCo-authored-by: B <b@example.com>"],
+    ["free text", "BREAKING CHANGE: x is gone\n\nSee the migration guide for details."],
+    ["the hyphen form", "BREAKING-CHANGE: x is gone\n\nSigned-off-by: A <a@example.com>"],
+  ])("a breaking footer followed by %s is still a major bump", (_name, body) => {
+    commitFile("fix: y", body);
+    expect(prepareRelease({ cwd: dir, dryRun: true, now })).toMatchObject({ version: "1.0.0", level: "major" });
+  });
+
+  it("a plain fix without a breaking footer stays a patch", () => {
+    commitFile("fix: y", "Explains.\n\nSigned-off-by: A <a@example.com>");
+    expect(prepareRelease({ cwd: dir, dryRun: true, now })).toMatchObject({ version: "0.1.1", level: "patch" });
   });
 
   it("writes the root versions of package.json and package-lock.json and the notes, nothing else", () => {

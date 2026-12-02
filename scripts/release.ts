@@ -42,15 +42,18 @@ export class ReleaseError extends Error {}
 
 const HEADER = /^(\w+)(?:\(([^)]+)\))?(!)?: (.+)$/;
 const PR_SUFFIX = /\s*\(#(\d+)\)\s*$/;
-const REVERT = /^Revert "(.+)"$/;
+const REVERT = /^(Revert|Reapply) "(.+)"$/;
 const ISSUE_REF = /\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?|refs?)\s+#(\d+)/gi;
 const BREAKING_FOOTER = /^BREAKING[ -]CHANGE:[ \t]*(.*)$/m;
 const REVERTED_SHA = /This reverts commit ([0-9a-f]{7,40})/;
 
-/** A BREAKING CHANGE counts only inside the trailing footer block (the last paragraph, when it is `Token: value` lines). */
+/** A BREAKING CHANGE counts only inside a trailer paragraph (one that starts with a `Token: value` line), wherever it sits in the body. */
 function breakingFooter(body: string): RegExpExecArray | null {
-  const last = body.replaceAll("\r\n", "\n").trim().split(/\n[ \t]*\n/).pop() ?? "";
-  return /^(?:BREAKING CHANGE|[\w-]+)(?:: | #)/.test(last) ? BREAKING_FOOTER.exec(last) : null;
+  for (const paragraph of body.replaceAll("\r\n", "\n").trim().split(/\n[ \t]*\n/)) {
+    const found = /^(?:BREAKING CHANGE|[\w-]+)(?:: | #)/.test(paragraph) ? BREAKING_FOOTER.exec(paragraph) : null;
+    if (found) return found;
+  }
+  return null;
 }
 
 export function parseCommit(commit: Commit): Entry {
@@ -71,7 +74,8 @@ const stripPr = (subject: string) => subject.replace(PR_SUFFIX, "");
 
 /**
  * The entries of a release: merge commits skipped, release commits left out. A revert is paired with the commit it
- * undoes by the sha in its body (by subject when it has none); a commit is in effect unless an effective revert undoes
+ * undoes by the sha in its body (by subject when it has none); a `Reapply "<subject>"` (what git 2.43+ writes when a
+ * revert is reverted) is paired the same way with the revert it undoes; a commit is in effect unless an effective revert undoes
  * it (so an even chain of reverts restores it) or a merge that brought it was reverted away.
  */
 export function releaseEntries(commits: readonly Commit[]): Entry[] {
@@ -79,11 +83,12 @@ export function releaseEntries(commits: readonly Commit[]): Entry[] {
   const revertsOf = new Map<Commit, Commit[]>();
   const paired = new Set<Commit>();
   for (const [i, c] of commits.entries()) {
-    const inner = REVERT.exec(stripPr(c.subject))?.[1];
-    if (inner === undefined) continue;
+    const match = REVERT.exec(stripPr(c.subject));
+    if (!match) continue;
+    const [, kind, inner = ""] = match;
     const sha = REVERTED_SHA.exec(c.body)?.[1];
     const older = commits.slice(i + 1);
-    const target = sha ? older.find((o) => o.sha.startsWith(sha) || sha.startsWith(o.sha)) : older.find((o) => stripPr(o.subject) === stripPr(inner));
+    const target = sha ? older.find((o) => o.sha.startsWith(sha) || sha.startsWith(o.sha)) : older.find((o) => stripPr(o.subject) === (kind === "Reapply" ? `Revert "${inner}"` : stripPr(inner)));
     if (!target) continue;
     revertsOf.set(target, [...(revertsOf.get(target) ?? []), c]);
     paired.add(c);
