@@ -191,7 +191,6 @@ export const GATE_USAGE = `factory gate <action>
       The pre-commit hook. Calls no AI: it only checks that exactly the staged change is sealed. Without a seal it
       blocks the commit (exit 1), or only warns (exit 0) when .factory/gate.json has "strict": false.`;
 
-/** Runs one `factory gate` action (init stays in the main CLI) and returns what to print, where, and the exit code. */
 /** Reads a captured result from its file; a missing file is refused with a clear message instead of a raw ENOENT. */
 async function readResultFile(path: string): Promise<string> {
   try {
@@ -202,6 +201,7 @@ async function readResultFile(path: string): Promise<string> {
   }
 }
 
+/** Runs one `factory gate` action (init stays in the main CLI) and returns what to print, where, and the exit code. */
 export async function gateCommand(args: GateArgs, deps: GateDeps = {}): Promise<{ code: number; output: string; stderr: boolean }> {
   const json = (value: unknown, code: number) => ({ code, output: JSON.stringify(value, null, 2), stderr: false });
   try {
