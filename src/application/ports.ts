@@ -1,3 +1,4 @@
+import type { Plan, PlanRecord, Platform } from "../domain/plan.ts";
 import type { BuildReport, DiffSummary, Lesson, ReviewLens, ReviewVerdict, Spec, Task } from "../domain/types.ts";
 
 /** Result of an agent call: the typed output plus what it cost. */
@@ -106,4 +107,17 @@ export interface Memory {
 
 export interface AuditLog {
   record(event: AuditEvent): Promise<void>;
+}
+
+/** Proposes and revises an app plan from a free-text idea; the stack is the planner's choice, never the user's. */
+export interface Planner {
+  propose(input: { idea: string; platform: Platform; lessons: Lesson[] }): Promise<AgentResult<Plan>>;
+  revise(input: { idea: string; platform: Platform; current: Plan; feedback: string; history: string[]; lessons: Lesson[] }): Promise<AgentResult<Plan>>;
+}
+
+/** Persists every plan record with all its versions. */
+export interface PlanStore {
+  save(record: PlanRecord): Promise<void>;
+  load(id: string): Promise<PlanRecord | undefined>;
+  list(): Promise<PlanRecord[]>;
 }
