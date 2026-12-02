@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { chmod, lstat, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { posix, win32 } from "node:path";
-import { resolveOnPath } from "../adapters/commandRunner.ts";
+import { pathEntryFolders, resolveOnPath } from "../adapters/commandRunner.ts";
 import type { Backups } from "./backups.ts";
 import { factoryCommand } from "./install.ts";
 
@@ -44,7 +44,7 @@ export interface LauncherFile {
 
 /** The files of the launcher for a checkout. */
 export function launcherFiles(factoryHome: string, platform: NodeJS.Platform): LauncherFile[] {
-  const [, tsx, cli] = factoryCommand(factoryHome);
+  const [, ...cli] = factoryCommand(factoryHome);
   const sh = seal(
     [
       "#!/bin/sh",
@@ -58,7 +58,7 @@ export function launcherFiles(factoryHome: string, platform: NodeJS.Platform): L
       "done",
       "unset IFS",
       'if [ -z "$n" ]; then echo "factory: node was not found in an absolute PATH folder" >&2; exit 127; fi',
-      `exec "$n" ${shQuote(tsx!)} ${shQuote(cli!)} "$@"`,
+      `exec "$n" ${cli.map(shQuote).join(" ")} "$@"`,
       "",
     ].join("\n"),
     "#",
@@ -69,7 +69,7 @@ export function launcherFiles(factoryHome: string, platform: NodeJS.Platform): L
     [
       MARK,
       'import { spawnSync } from "node:child_process";',
-      `const result = spawnSync(process.execPath, [${JSON.stringify(tsx)}, ${JSON.stringify(cli)}, ...process.argv.slice(2)], { stdio: "inherit" });`,
+      `const result = spawnSync(process.execPath, [${cli.map((a) => JSON.stringify(a)).join(", ")}, ...process.argv.slice(2)], { stdio: "inherit" });`,
       'if (result.error) console.error(`factory: ${result.error.message}`);',
       "process.exit(result.status ?? 1);",
       "",
@@ -126,11 +126,10 @@ const canonical = (folder: string, platform: NodeJS.Platform) => {
   return platform === "win32" ? normalized.toLowerCase() : normalized;
 };
 
-/** The absolute folders of PATH, canonical; the same rule resolveOnPath uses to skip relative entries. */
+/** The folders of PATH, canonical, from the same `pathEntryFolders` rule resolveOnPath uses (quotes, relative entries). */
 function pathFolders({ env, platform }: LauncherEnv): Set<string> {
-  const api = apiOf(platform);
   const raw = (platform === "win32" ? (env.PATH ?? env.Path) : env.PATH) ?? "";
-  return new Set(raw.split(api.delimiter).filter((f) => f !== "" && api.isAbsolute(f)).map((f) => canonical(f, platform)));
+  return new Set(pathEntryFolders(raw, platform).map((f) => canonical(f, platform)));
 }
 
 /** The folder to write: one that already holds a launcher of ours and is on PATH, else the first candidate on PATH, else the default. */

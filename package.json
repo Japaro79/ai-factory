@@ -1,14 +1,30 @@
 {
-  "name": "ai-factory",
+  "name": "@japaro79/ai-factory",
   "version": "0.1.0",
-  "private": true,
   "type": "module",
   "description": "Local AI software factory: GitHub issue or text request -> spec -> TDD build -> checks -> 4 reviewers -> risk gate -> pull request.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Japaro79/ai-factory.git"
+  },
   "bin": {
-    "factory": "./src/cli.ts"
+    "factory": "./dist/cli.js"
+  },
+  "files": [
+    "dist/",
+    "harness/",
+    "README.md",
+    "LICENSE",
+    "NOTICE"
+  ],
+  "publishConfig": {
+    "access": "public"
   },
   "scripts": {
     "factory": "tsx src/cli.ts",
+    "build": "node scripts/build.mjs",
+    "prepack": "npm run build",
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
     "release:prepare": "tsx scripts/release.ts"
@@ -32,6 +48,5 @@
     "tsx": "^4.23.15",
     "typescript": "^7.0.2",
     "vitest": "^4.1.12"
-  },
-  "license": "MIT"
+  }
 }

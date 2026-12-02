@@ -1,7 +1,7 @@
 import { Box, Text } from "ink";
 import type { AgentAction, AgentStatus, Outcome, Settings } from "../state.ts";
 import type { AgentId } from "../../harness/rules.ts";
-import { OutputLines } from "./OutputLines.tsx";
+import { IgnoredHint, OutputLines } from "./OutputLines.tsx";
 
 /** Where the Agents screen is: the list, the actions of one agent, a running command, its preview or its result. */
 export type AgentsView =
@@ -20,12 +20,14 @@ export interface AgentsScreenProps {
   error?: string;
   /** The most output lines a preview or result shows, so its prompt stays on screen. */
   maxLines?: number;
+  /** A y was ignored because the prompt was not painted yet. */
+  ignored?: boolean;
 }
 
 const command = (agent: AgentId, action: AgentAction) => `factory setup ${action} --agent ${agent}`;
 
 /** The agents, whether each has the harness, and the install, sync and uninstall flow with its dry-run preview. */
-export function AgentsScreen({ agents, settings, selected, view, error, maxLines }: AgentsScreenProps) {
+export function AgentsScreen({ agents, settings, selected, view, error, maxLines, ignored }: AgentsScreenProps) {
   const errorLine = error && <Text color="red">Could not read the agents: {error}</Text>;
   if (!agents) return errorLine || <Text>Reading the agents...</Text>;
   const width = Math.max(...agents.map((a) => a.agent.length)) + 3;
@@ -45,13 +47,13 @@ export function AgentsScreen({ agents, settings, selected, view, error, maxLines
         ))}
       </Box>
       <Box flexDirection="column" marginTop={1}>
-        <AgentsDetail view={view} maxLines={maxLines} />
+        <AgentsDetail view={view} maxLines={maxLines} ignored={ignored} />
       </Box>
     </Box>
   );
 }
 
-function AgentsDetail({ view, maxLines }: { view: AgentsView; maxLines?: number }) {
+function AgentsDetail({ view, maxLines, ignored }: { view: AgentsView; maxLines?: number; ignored?: boolean }) {
   switch (view.kind) {
     case "list":
       return (
@@ -80,7 +82,10 @@ function AgentsDetail({ view, maxLines }: { view: AgentsView; maxLines?: number 
           <Text bold>Preview: {command(view.agent, view.action)} --dry-run (nothing written)</Text>
           <OutputLines lines={view.outcome.lines} max={maxLines} />
           {view.outcome.code === 0 ? (
-            <Text color="yellow">Press y to run it; any other key cancels.</Text>
+            <>
+              <Text color="yellow">Press y to run it; any other key cancels.</Text>
+              <IgnoredHint shown={ignored} />
+            </>
           ) : (
             <Text color="red">The dry run failed (exit {view.outcome.code}); nothing to run. Press any key to go back.</Text>
           )}

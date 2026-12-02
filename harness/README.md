@@ -63,14 +63,14 @@ factory setup install --preset minimal   # what to install: full (default), mini
 factory setup sync                       # refresh only the agents already installed (after a pull)
 factory setup uninstall [--dry-run]      # remove the harness from the agents that have it; or --agent codex
 factory setup doctor                     # read-only health check; --json for a machine-readable report
-factory setup restore <backup id>        # undo, with the id printed by install, sync or uninstall
-factory config                           # the same install, sync, uninstall, subagent models and doctor in a terminal UI
+factory setup restore <backup id>        # undo, with an id printed by install, sync or uninstall; one id per run (a second id is refused)
+factory config                           # the same install, sync, uninstall, subagent models, Checkpoint switch, projects and doctor in a terminal UI
 ```
 
 `factory config` (a terminal only) lists the agents with their state and the stored preset and style. Enter on an agent
 shows its actions; Enter on an action shows the `--dry-run` output, and only `y` runs it for real, printing the same
 backup id and `factory setup restore <id>` line. Tab or `1`-`5` switch screens (Health shows the `setup doctor` lines,
-`r` refreshes; Checkpoint and Projects are coming soon), arrows or `j`/`k` move, `q` or Esc go back or quit. Long
+`r` refreshes), arrows or `j`/`k` move, `q` or Esc go back or quit. A `y` pressed before a prompt is on screen is ignored, writes nothing and shows a short hint. Long
 output is cut to the terminal height with a `… N more lines` line, so the prompt stays visible. Without a terminal it
 prints `factory config needs an interactive terminal; use the factory commands instead.` and exits 1.
 
@@ -80,13 +80,39 @@ Claude Code, OpenCode and Antigravity, or `default` (Codex has no subagent files
 Backspace clears it (Enter previews, Esc cancels, an empty value clears the entry). The
 preview shows the old and new value and the file; only `y` saves it, through the same harness.json writer as `--style`
 and `--preset`, with a backup and the `factory setup restore <id>` line, and the file ends up as if edited by hand. A harness.json that is not valid JSON, or whose root is not an object, is shown as such
-instead of a table of defaults, and a model edit is refused without writing or backing up anything.
+instead of a table of defaults, and a model edit is refused without writing or backing up anything. The same goes for a
+harness.json that cannot be read, or whose `agents` is not a map of model strings (reported by kind, never with its
+values). Backspace removes a whole character (an emoji too) and control characters are not accepted. Clearing a model
+that is already default offers nothing to save. If the file changed between the preview and `y`, nothing is written: a
+new preview of the same change is shown and needs its own `y`.
 `factory setup sync` applies a saved model to the installed agents; `s` after a save opens its dry run on the Agents
 screen. `p` shows the provider and model of each factory role (spec writer, builder, reviewers, lesson writer) of every
 registered project, Claude when none is named. That view is read-only: there is no project-config writer yet, so edit
 `<role>.provider` and `<role>.model` in the project config file it shows. A config that cannot be loaded is
 reported by project, file and kind of problem (cannot be read, not valid JSON, unset variable, not a valid config),
 never with text from the file.
+
+The Checkpoint screen shows what `factory check mode status` prints (the effective mode and what decided it) and the
+raw value of each switch: the global one in `~/.ai-factory/check.json` and the one of the repository `factory config` was
+started in (decided as `factory check` decides it, so a bare repository or the git directory itself counts; the file is `factory-check/mode` in the git directory). Enter on a switch previews it with the
+effective mode that would result (an explicit off anywhere wins); only `y` writes it, through the same store functions as
+`factory check mode on|off --scope global|repo`, so the files are byte-identical. Unlike the command, the screen takes a
+backup of the file first and prints its `factory setup restore <id>` line; that restores the git-directory file too (or
+removes it when it did not exist), since a backup records the exact path. `factory check mode` itself still takes no
+backup. Outside a git repository only the global switch is offered; without git installed the screen says so. A `check.json` that is not valid JSON (or cannot be
+read) is said so on the screen and in the preview before the write replaces it; the write itself stays identical to the
+command's, and the backup holds the old file.
+
+The Projects screen lists the registered projects (the registry behind `factory projects`) and, for the selected one,
+its config file, repository, target, checks, limits and the AI per role, read through the same config loader. It is
+read-only: edit the config file by hand; `factory init --repo <repo> --force` is offered only when the registry
+points at the file init writes for that repository (`.factory/project.json`), not for one added with `--config`. Names
+and paths with control characters are shown escaped on one line (the roles view of Models too), and the screen cuts its own rows to the terminal (wide
+characters count double, long paths wrap), so it keeps its height; `d` and `u` scroll the details when they are cut. Widths are counted per character as Ink does (emoji and
+East Asian wide characters take two columns) and the header wraps by whole tabs; the Projects screen is laid out for
+terminals of 40 columns or more. A registry or a config
+that cannot be read is reported by kind of problem only, never with text from the file, and one broken project does not
+hide the others.
 
 `sync` finds the agents that already have the harness by our own markers (an `ai-factory` block in the instruction
 file, or our Antigravity rule files) and never installs into a new one.
@@ -121,6 +147,12 @@ block added to an instruction file goes after the blocks already there. With `mi
 applied, and a note says so. `uninstall` removes everything of ours whatever the preset, and `doctor` checks each agent
 against the stored preset.
 
+The preset is one setting for every agent, so `--preset` together with `--agent` is refused, before anything is
+written, when it would change the stored preset (run it without `--agent`); it is accepted when it equals the stored
+one (full when none is stored). If removing what a preset leaves out fails partway (a file that is locked, for
+example), that agent is reported as `stopped after removing what the preset leaves out` with its backup id and the
+`factory setup restore <id>` line, which brings every file back; the other agents carry on.
+
 `uninstall` acts on the same installed agents, backs up every file first, and removes only our content: the
 `ai-factory` rule blocks (an instruction file left with nothing else stays as an empty file), and our Antigravity rule
 files, skills, subagents, output styles (Mentor and Neutral) and OpenCode plugin while they are still identical to what
@@ -140,7 +172,7 @@ only) and `~/bin` that is on PATH, or an existing launcher of ours there; when n
 `~/.local/bin` and prints a line telling you to add it. PATH is never edited. Windows gets `factory.cmd`
 (cmd, PowerShell), a small `factory-launcher.mjs` it starts (so a non-ASCII checkout path survives cmd.exe's code
 page) and an `sh` `factory` for Git Bash; elsewhere only `factory` (mode 755). They run the checkout's own `tsx` and
-`src/cli.ts` with Node and pass arguments, working folder and exit code through; `node` is taken from PATH, never from
+`src/cli.ts` (or, from the npm package, its compiled `dist/cli.js`) with Node and pass arguments, working folder and exit code through; `node` is taken from PATH, never from
 the working folder. Each file carries an ownership marker with a hash: a file without it (a foreign `factory`) is
 reported and left alone without failing the install; one of ours you edited is kept as `kept modified`; one left by
 another checkout is rewritten. The step is backed up and undone by `setup restore`, and `--dry-run` writes nothing.

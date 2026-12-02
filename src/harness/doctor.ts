@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 import { claudeMcpAddLine, MEMORY_SERVER, memoryRegistered } from "./claudeMcp.ts";
-import { planHarness, type InstallOptions } from "./install.ts";
+import { isPackagedHome, planHarness, type InstallOptions } from "./install.ts";
 import { launcherCheck, type LauncherEnv } from "./launcher.ts";
 import { AGENTS, harnessInstalled, type AgentId } from "./rules.ts";
 
@@ -59,6 +59,7 @@ function nodeCheck(version: string): Check {
 
 async function factoryCheck(factoryHome: string): Promise<Check> {
   // Hooks and the memory server run through this file; without it every hook fails.
+  if (isPackagedHome(factoryHome)) return { name: "factory", status: "ok", detail: `installed package in ${factoryHome}` };
   const tsx = join(factoryHome, "node_modules", "tsx", "dist", "cli.mjs");
   const ok = await access(tsx).then(() => true, () => false);
   return { name: "factory", status: ok ? "ok" : "fail", detail: ok ? `dependencies installed in ${factoryHome}` : `dependencies missing: run npm install in ${factoryHome}` };

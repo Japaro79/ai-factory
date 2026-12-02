@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { isPackagedHome } from "./install.ts";
 
 export interface ExecResult {
   code: number;
@@ -11,6 +12,8 @@ export interface ExecResult {
 export interface UpdateRun {
   /** The factory checkout to update. */
   factoryHome: string;
+  /** Installed from npm, not a git checkout: nothing to pull, so only the update command is shown. */
+  npmInstall?: boolean;
   /** Read-only: fetch and report how far behind origin/main the checkout is. */
   check: boolean;
   /** The Node that runs the factory; it starts the sync child. */
@@ -20,6 +23,12 @@ export interface UpdateRun {
   out(line: string): void;
   err(line: string): void;
 }
+
+/** What updates an npm install; `factory update` prints it and never runs npm itself. */
+export const UPDATE_COMMAND = "npm i -g @japaro79/ai-factory@latest";
+
+/** An installed npm package: compiled code with no src/, and no .git (a local build in a checkout keeps the git path). */
+export const isNpmInstall = (factoryHome: string) => isPackagedHome(factoryHome) && !existsSync(join(factoryHome, ".git"));
 
 /** Lines of a failing step's stderr worth showing: enough for git's hints and the fatal line. */
 const TAIL_LINES = 5;
@@ -32,6 +41,11 @@ const tail = (text: string) => text.trimEnd().split(/\r?\n/).slice(-TAIL_LINES).
  * failing step stops the rest. Sync runs as a fresh child process so it runs the pulled code, not the code loaded here.
  */
 export async function runUpdate(run: UpdateRun): Promise<number> {
+  if (run.npmInstall) {
+    run.out(`installed from npm, so there is no git checkout to update; to update run: ${UPDATE_COMMAND}`);
+    run.out(`with pnpm: ${UPDATE_COMMAND.replace("npm i -g", "pnpm add -g")}; with bun: ${UPDATE_COMMAND.replace("npm i -g", "bun add -g")}`);
+    return 0;
+  }
   /** Runs one step; on failure prints its name and stderr tail and returns null. */
   const step = async (name: string, cmd: string, args: string[]): Promise<ExecResult | null> => {
     const result = await run.exec(cmd, args, run.factoryHome);
