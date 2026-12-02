@@ -87,7 +87,7 @@ factory run --project <name> --text "<request>" [--dry-run]   one plain-text req
 factory run --config <file> --task-file <task.md>             a local markdown task (always a dry run)
 factory poll [--project <name>] [--dry-run]                   open issues labeled "factory"; all projects when none is given
 factory check-config --project <name>                         print the resolved target, checks and limits
-factory dashboard [--port 4747]                               live dashboard over every registered project
+factory dashboard [--port 4747]                               live runs plus the panel: ideas, plans, projects, phases (see "Dashboard and panel")
 factory plan new|revise|approve|show|list                      plan an app in text until you approve it (see "Plan an app")
 factory create <plan id> --name <name> --parent <dir> [--owner <o>] [--dry-run]   create the app from an approved plan (see "Create the app from an approved plan")
 factory mcp                                                   serve the lessons and the session memory over MCP (stdio)
@@ -162,6 +162,21 @@ a failed check, a missing reviewer, a failed merge, or the round or cost limit, 
 `gh pr merge --merge --match-head-commit <sha>`, so a commit pushed after the review is never merged unreviewed.
 
 The state is kept in `<repo>/.factory/phases.json`. This feature adds no new agent tools.
+
+## Dashboard and panel
+
+`factory dashboard [--port 4747]` serves a local page at `http://127.0.0.1:<port>`. It always shows the live runs of every
+registered project (`/api/runs`, unchanged). The same page is also a panel, so you can do without the terminal for these:
+
+- **New idea**: type the app, pick `pc`, `mobile` or `both`, optionally tick dry-run (offline template, no AI call), and read the plan.
+- **Plan conversation**: revise the plan with text, browse every earlier version, and press **Approve** when it is right.
+- **Projects**: list the registered projects and send a text change request to any of them. It starts `factory run --project <name> --text "<request>"` in the background; follow it in the runs view.
+- **Phases**: see the phases of a project and resolve a phase that stopped in `waiting-human` as `merged`, `retry` or `skip`.
+
+The panel only ever listens on `127.0.0.1`. Every request must carry a `Host` of `127.0.0.1:<port>` or `localhost:<port>`. Writes
+must be `POST` with `Content-Type: application/json`, an `Origin` of the same host and port, and the `x-factory-token`
+header, a random token made at each start and served only inside the page (never in a JSON API). Bodies are capped at
+32 KB and every input is validated; a refusal is a JSON `{ "error": "..." }` with status 400, 403, 404, 405, 413 or 415.
 
 ## Global technical memory
 

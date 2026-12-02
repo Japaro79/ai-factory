@@ -213,6 +213,25 @@
     .gantt { grid-template-columns: 70px minmax(0, 1fr) 46px; } .axis { margin: 10px 58px 0 82px; }
   }
   @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
+  /* Panel: ideas, plans, projects, phases */
+  .panel { display: grid; gap: 16px; margin-top: 16px; grid-template-columns: repeat(12, minmax(0, 1fr)); }
+  .panel .shell { grid-column: span 6; } .panel .wide { grid-column: span 12; }
+  .panel textarea, .panel select { width: 100%; font: inherit; color: var(--ink); background: var(--well); border: 1px solid var(--hair-2); border-radius: 12px; padding: 10px 12px; }
+  .panel textarea { min-height: 72px; resize: vertical; }
+  .panel .row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 10px; }
+  .panel .row select { width: auto; } .panel label { color: var(--ink-2); font-size: 12px; display: inline-flex; gap: 6px; align-items: center; }
+  .panel button { border: 1px solid var(--hair-2); background: var(--tray); border-radius: 99px; padding: 6px 16px; cursor: pointer; font-size: 13px; }
+  .panel button:hover { background: var(--hair); } .panel button:disabled { opacity: .5; cursor: wait; }
+  .panel button.primary { background: var(--ink); color: var(--bg); border-color: transparent; }
+  .panel button.on { border-color: var(--amber); color: var(--amber-2); }
+  .panel .msg { font-size: 12px; color: var(--muted); min-height: 1.4em; } .panel .msg.err { color: var(--bad); }
+  .panel h3 { margin: 16px 0 6px; font-size: 12px; font-weight: 500; color: var(--ink); }
+  .panel ul { margin: 0; padding-left: 18px; color: var(--ink-2); } .panel p { margin: 0 0 8px; color: var(--ink-2); }
+  .proj { padding: 12px 0; border-top: 1px solid var(--hair); } .proj:first-of-type { border-top: 0; }
+  .proj b { font-weight: 500; } .proj small { color: var(--muted); margin-left: 8px; }
+  .phase { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; padding: 8px 0; border-top: 1px solid var(--hair); }
+  .phase .st { font-family: var(--mono); font-size: 12px; } .phase .st.waiting-human { color: var(--warn); } .phase .st.merged { color: var(--ok); }
+  @media (max-width: 1100px) { .panel .shell { grid-column: span 12; } }
 </style>
 </head>
 <body>
@@ -232,6 +251,41 @@
 <main id="content">
   <div class="offline" id="offline">Sin conexión con el panel · reintentando</div>
   <div id="view"><div class="bento"><div class="span-8 skeleton" style="min-height:300px"></div><div class="span-4 skeleton" style="min-height:300px"></div><div class="span-12 skeleton" style="min-height:380px"></div></div></div>
+<section class="panel" id="panel" aria-label="Panel de ideas, planes y proyectos">
+  <div class="shell" id="new-idea"><div class="core">
+    <div class="sect"><h2>Nueva idea</h2><small>el planificador propone la pila, las funciones y las fases</small></div>
+    <textarea id="idea-text" maxlength="8000" placeholder="Describe la app en texto" aria-label="Describe la app"></textarea>
+    <div class="row">
+      <select id="idea-platform" aria-label="Plataforma"><option value="pc">pc</option><option value="mobile">mobile</option><option value="both">both</option></select>
+      <label><input type="checkbox" id="idea-dry"> dry-run (plantilla local, sin IA)</label>
+      <button class="primary" id="idea-go" type="button">Crear plan</button>
+    </div>
+    <div class="msg" id="idea-msg" role="status"></div>
+    <h3>Planes</h3><div id="plan-list"></div>
+  </div></div>
+  <div class="shell" id="plan-view"><div class="core">
+    <div class="sect"><h2>Plan</h2><small id="plan-head">sin plan abierto</small></div>
+    <div id="plan-body"></div>
+    <div id="plan-actions" hidden>
+      <textarea id="revise-text" maxlength="8000" placeholder="Qué quieres cambiar del plan" aria-label="Cambios al plan"></textarea>
+      <div class="row">
+        <label><input type="checkbox" id="revise-dry"> dry-run</label>
+        <button id="revise-go" type="button">Revisar plan</button>
+        <button class="primary" id="approve-go" type="button">Aprobar</button>
+      </div>
+    </div>
+    <div class="msg" id="plan-msg" role="status"></div>
+  </div></div>
+  <div class="shell wide" id="projects-view"><div class="core">
+    <div class="sect"><h2>Proyectos</h2><small>envía una petición de cambio en texto; arranca la fábrica en segundo plano</small></div>
+    <div id="project-list"></div>
+  </div></div>
+  <div class="shell wide" id="phases-view"><div class="core">
+    <div class="sect"><h2>Fases</h2><small id="phases-head">elige un proyecto</small></div>
+    <div id="phases-body"></div>
+    <div class="msg" id="phases-msg" role="status"></div>
+  </div></div>
+</section>
 </main>
 
 <script>
@@ -500,6 +554,131 @@ async function poll() {
 }
 poll();
 setInterval(poll, 2000);
+</script>
+<script id="panel-script">
+// The panel sets every value as plain text content, so nothing from the API is ever parsed as markup.
+(() => {
+  const TOKEN = document.querySelector('meta[name="factory-token"]')?.content ?? "";
+  const $ = (id) => document.getElementById(id);
+  const el = (tag, text, cls) => { const n = document.createElement(tag); if (text !== undefined) n.textContent = String(text); if (cls) n.className = cls; return n; };
+  const say = (id, text, err) => { const n = $(id); n.textContent = text || ""; n.className = "msg" + (err ? " err" : ""); };
+  async function api(method, path, body) {
+    const init = { method, cache: "no-store", headers: {} };
+    if (method === "POST") { init.headers = { "content-type": "application/json", "x-factory-token": TOKEN }; init.body = JSON.stringify(body ?? {}); }
+    const res = await fetch(path, init);
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(json.error || "Error " + res.status);
+    return json;
+  }
+  async function busy(button, msgId, working, fn) {
+    button.disabled = true; say(msgId, working);
+    try { await fn(); say(msgId, ""); } catch (e) { say(msgId, e.message, true); } finally { button.disabled = false; }
+  }
+  const list = (items) => { const ul = el("ul"); for (const i of items) ul.append(el("li", i)); return ul; };
+
+  /* Plans */
+  let plan = null, shown = 1;
+  function drawPlan() {
+    const body = $("plan-body"); body.replaceChildren();
+    $("plan-actions").hidden = !plan;
+    if (!plan) { $("plan-head").textContent = "sin plan abierto"; return; }
+    const approved = plan.status === "approved";
+    $("plan-head").textContent = plan.id + " · " + (approved ? "aprobado v" + plan.approvedVersion : "borrador") + " · viendo v" + shown;
+    $("revise-go").disabled = approved; $("approve-go").disabled = approved; $("revise-text").disabled = approved;
+    const versions = el("div", undefined, "row");
+    for (const v of plan.versions) {
+      const b = el("button", "v" + v.version, v.version === shown ? "on" : ""); b.type = "button";
+      b.title = v.request; b.addEventListener("click", () => { shown = v.version; drawPlan(); });
+      versions.append(b);
+    }
+    body.append(versions);
+    const p = plan.versions.find((v) => v.version === shown).plan;
+    body.append(el("p", p.summary), el("h3", "Pila"), el("p", p.stack.name + " — " + p.stack.reason), el("h3", "Funciones"),
+      list(p.features.map((f) => f.name + (f.description ? ": " + f.description : ""))), el("h3", "Datos"),
+      list(p.data.map((d) => d.name + " (" + d.fields.join(", ") + ")")), el("h3", "Fases"),
+      list(p.phases.map((f) => f.id + " · " + f.title + (f.goal ? ": " + f.goal : ""))), el("h3", "Riesgos"), list(p.risks));
+  }
+  function open(record) { plan = record; shown = record.versions[record.versions.length - 1].version; drawPlan(); loadPlans(); }
+  async function loadPlans() {
+    try {
+      const plans = await api("GET", "/api/plans"), box = $("plan-list"); box.replaceChildren();
+      if (!plans.length) box.append(el("p", "Todavía no hay planes."));
+      for (const s of plans) {
+        const b = el("button", s.id + " · " + s.status + " · " + s.versions + " v", plan?.id === s.id ? "on" : ""); b.type = "button";
+        b.addEventListener("click", async () => { try { open(await api("GET", "/api/plans/" + encodeURIComponent(s.id))); } catch (e) { say("plan-msg", e.message, true); } });
+        box.append(b, document.createTextNode(" "));
+      }
+    } catch (e) { say("idea-msg", e.message, true); }
+  }
+  $("idea-go").addEventListener("click", (ev) => busy(ev.target, "idea-msg", "Planificando…", async () => {
+    open(await api("POST", "/api/ideas", { text: $("idea-text").value, platform: $("idea-platform").value, dryRun: $("idea-dry").checked }));
+    $("idea-text").value = "";
+  }));
+  $("revise-go").addEventListener("click", (ev) => busy(ev.target, "plan-msg", "Revisando…", async () => {
+    open(await api("POST", "/api/plans/" + encodeURIComponent(plan.id) + "/revise", { text: $("revise-text").value, dryRun: $("revise-dry").checked }));
+    $("revise-text").value = "";
+  }));
+  $("approve-go").addEventListener("click", (ev) => busy(ev.target, "plan-msg", "Aprobando…", async () => {
+    open(await api("POST", "/api/plans/" + encodeURIComponent(plan.id) + "/approve", { version: shown }));
+  }));
+
+  /* Projects and phases */
+  let projectsJson = "", current = null;
+  async function loadProjects() {
+    try {
+      const projects = await api("GET", "/api/projects"), json = JSON.stringify(projects);
+      if (json === projectsJson) return;
+      projectsJson = json;
+      const box = $("project-list"); box.replaceChildren();
+      if (!projects.length) box.append(el("p", "Aún no hay proyectos. Registra uno con: factory add --repo <ruta>"));
+      for (const pr of projects) {
+        const row = el("div", undefined, "proj"), name = el("b", pr.name), path = el("small", pr.repoPath);
+        const text = el("textarea"); text.maxLength = 8000; text.placeholder = "Petición de cambio en texto"; text.setAttribute("aria-label", "Petición para " + pr.name);
+        const send = el("button", "Enviar petición", "primary"); send.type = "button";
+        const view = el("button", "Ver fases"); view.type = "button";
+        const msg = el("span", "", "msg"); msg.setAttribute("role", "status");
+        send.addEventListener("click", async () => {
+          send.disabled = true; msg.textContent = "Enviando…"; msg.className = "msg";
+          try { await api("POST", "/api/projects/" + encodeURIComponent(pr.name) + "/requests", { text: text.value }); text.value = ""; msg.textContent = "Petición enviada: la fábrica trabaja en segundo plano; mira Ejecuciones."; }
+          catch (e) { msg.textContent = e.message; msg.className = "msg err"; } finally { send.disabled = false; }
+        });
+        view.addEventListener("click", () => { current = pr.name; loadPhases(); });
+        const actions = el("div", undefined, "row"); actions.append(send, view, msg);
+        row.append(name, path, text, actions); box.append(row);
+      }
+    } catch (e) { say("phases-msg", e.message, true); }
+  }
+  async function loadPhases() {
+    if (!current) return;
+    try {
+      const { state } = await api("GET", "/api/projects/" + encodeURIComponent(current) + "/phases"), box = $("phases-body");
+      $("phases-head").textContent = current + (state ? " · plan " + state.planId + " v" + state.planVersion : "");
+      box.replaceChildren();
+      if (!state) { box.append(el("p", "Aún no se ha ejecutado ninguna fase.")); return; }
+      for (const ph of state.phases) {
+        const row = el("div", undefined, "phase");
+        row.append(el("b", ph.id), el("span", ph.title), el("span", ph.status, "st " + ph.status));
+        if (ph.risk) row.append(el("span", "riesgo " + ph.risk));
+        if (ph.reason) row.append(el("span", ph.reason));
+        if (ph.prUrl) { const a = el("a", ph.prUrl); if (/^https?:\/\//.test(ph.prUrl)) { a.href = ph.prUrl; a.target = "_blank"; a.rel = "noopener"; } row.append(a); }
+        if (ph.status === "waiting-human") {
+          for (const decision of ["merged", "retry", "skip"]) {
+            const b = el("button", decision); b.type = "button";
+            b.addEventListener("click", () => busy(b, "phases-msg", "Resolviendo…", async () => {
+              await api("POST", "/api/projects/" + encodeURIComponent(current) + "/phases/" + encodeURIComponent(ph.id) + "/resolve", { decision });
+              await loadPhases();
+            }));
+            row.append(b);
+          }
+        }
+        box.append(row);
+      }
+    } catch (e) { say("phases-msg", e.message, true); }
+  }
+  loadPlans(); loadProjects();
+  setInterval(loadProjects, 10000);
+  setInterval(loadPhases, 3000);
+})();
 </script>
 </body>
 </html>
