@@ -165,7 +165,7 @@ only) and `~/bin` that is on PATH, or an existing launcher of ours there; when n
 `~/.local/bin` and prints a line telling you to add it. PATH is never edited. Windows gets `factory.cmd`
 (cmd, PowerShell), a small `factory-launcher.mjs` it starts (so a non-ASCII checkout path survives cmd.exe's code
 page) and an `sh` `factory` for Git Bash; elsewhere only `factory` (mode 755). They run the checkout's own `tsx` and
-`src/cli.ts` with Node and pass arguments, working folder and exit code through; `node` is taken from PATH, never from
+`src/cli.ts` (or, from the npm package, its compiled `dist/cli.js`) with Node and pass arguments, working folder and exit code through; `node` is taken from PATH, never from
 the working folder. Each file carries an ownership marker with a hash: a file without it (a foreign `factory`) is
 reported and left alone without failing the install; one of ours you edited is kept as `kept modified`; one left by
 another checkout is rewritten. The step is backed up and undone by `setup restore`, and `--dry-run` writes nothing.

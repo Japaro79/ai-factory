@@ -49,6 +49,7 @@ Usage:
   factory setup restore <backup id>           Undo a setup install, sync or uninstall from its backup (one id per run).
   factory update [--check]                    Update this factory checkout: on a clean main, git pull --ff-only, npm ci
                                               (only when package.json or the lockfile changed), then setup sync.
+                                              Installed from npm: prints the npm command to update and changes nothing.
                                               --check only reports commits behind origin/main.
   factory skills index [--cwd <dir>] [--quiet] [--no-gitignore]  Write .factory/skills.md, the index of installed skills.
   factory codegraph init --cwd <project root>  Initialize CodeGraph in exactly that git root (never home or temp).
@@ -202,9 +203,8 @@ async function main(): Promise<number> {
     const cwd = resolve(values.cwd ?? process.cwd());
     const gate = await import("./checkpoint/gate.ts");
     if (positionals[1] === "init") {
-      const cli = fileURLToPath(import.meta.url);
-      const tsx = resolve(dirname(cli), "..", "node_modules", "tsx", "dist", "cli.mjs");
-      const done = await gate.initGate(cwd, ["node", tsx.replace(/\\/g, "/"), cli.replace(/\\/g, "/")]);
+      const { factoryCommand } = await import("./harness/install.ts");
+      const done = await gate.initGate(cwd, factoryCommand(resolve(dirname(fileURLToPath(import.meta.url)), "..")));
       console.log(done.length ? `Gate: ${done.join(", ")}.` : "Gate: already set up.");
       return 0;
     }
@@ -483,10 +483,13 @@ async function setupCommand(
 
 /** `factory update [--check]`: fast-forward this checkout to origin/main, reinstall changed dependencies, resync. */
 async function updateCommand(check: boolean): Promise<number> {
-  const { realExec, runUpdate } = await import("./harness/update.ts");
+  const { isNpmInstall, realExec, runUpdate } = await import("./harness/update.ts");
   const { HARNESS_DIR } = await import("./harness/rules.ts");
   const exec = (cmd: string, args: string[], cwd: string) => realExec(cmd, args, cwd);
-  return runUpdate({ factoryHome: resolve(HARNESS_DIR, ".."), execPath: process.execPath, check, exec, out: console.log, err: console.error });
+  const factoryHome = resolve(HARNESS_DIR, "..");
+  // An npm install has no .git: there is nothing to pull, so update only names the npm command.
+  const npmInstall = isNpmInstall(factoryHome);
+  return runUpdate({ factoryHome, npmInstall, execPath: process.execPath, check, exec, out: console.log, err: console.error });
 }
 
 /** One poll at a time across the machine: a scheduled poll can outlast its interval. */

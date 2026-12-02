@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { readdir, readFile } from "node:fs/promises";
 import { join, relative, resolve } from "node:path";
 import { PRESET_COMPONENTS, storedPreset, type Component, type Preset } from "./preset.ts";
@@ -155,9 +156,13 @@ const OPENCODE_PERMISSION: Record<Access, Record<string, string>> = {
   write: { task: "deny" },
 };
 
-/** The program and arguments that run the factory CLI from a checkout, without a shell. */
+/** Whether the factory home is an installed npm package: it ships dist/cli.js and no src/, which a checkout always has. */
+export const isPackagedHome = (factoryHome: string) => existsSync(join(factoryHome, "dist", "cli.js")) && !existsSync(join(factoryHome, "src", "cli.ts"));
+
+/** The program and arguments that run the factory CLI without a shell: the compiled CLI of an npm install, else a checkout's tsx and src/cli.ts. */
 export function factoryCommand(factoryHome: string): string[] {
   const home = slash(factoryHome);
+  if (isPackagedHome(factoryHome)) return ["node", `${home}/dist/cli.js`];
   return ["node", `${home}/node_modules/tsx/dist/cli.mjs`, `${home}/src/cli.ts`];
 }
 const shellCommand = (parts: string[], ...args: string[]) => [...parts.map((p, i) => (i === 0 ? p : `"${p}"`)), ...args].join(" ");
