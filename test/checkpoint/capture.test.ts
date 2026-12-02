@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -510,5 +510,99 @@ describe("review criteria", () => {
     const r = await run({ action: "capture", lens: "security" }, lensResult());
     expect(r.code).toBe(0);
     expect("criteria" in r.body).toBe(false);
+  });
+});
+
+describe("failures keep what they should", () => {
+  async function blocked() {
+    await review("security");
+    return (await run({ action: "capture", lens: "security" }, lensResult([finding()]))).body;
+  }
+  const fixed = { results: [{ id: "security-1", outcome: "fixed", proof: ["pwd"] }], onTopic: true, offTopicPaths: [] };
+
+  it("keeps the correction when the seal fails during the confirmer capture, so the capture can be retried", async () => {
+    await blocked();
+    await correct();
+    await run({ action: "confirm" });
+    // A directory where the seal file should be makes the append fail.
+    await mkdir(join(store.dir, "seals.jsonl"), { recursive: true });
+    const failed = await run({ action: "capture", confirm: true }, fixed);
+    expect(failed.code).toBe(1);
+    expect(await store.openCorrection()).toMatchObject({ confirming: expect.any(String) });
+    await rm(join(store.dir, "seals.jsonl"), { recursive: true });
+    const again = await run({ action: "capture", confirm: true }, fixed);
+    expect(again.body).toMatchObject({ outcome: "approved" });
+    expect(await store.seals()).toHaveLength(1);
+    expect(await store.openCorrection()).toBeUndefined();
+  });
+
+  it("keeps the review waiting when the open correction cannot be written", async () => {
+    await review("security");
+    // A directory where open.json should be makes the write fail.
+    await mkdir(join(store.worktreeDir, "open.json"), { recursive: true });
+    const failed = await run({ action: "capture", lens: "security" }, lensResult([finding()]));
+    expect(failed.code).toBe(1);
+    // The review is still waiting, so the same result can be captured again once the write works.
+    expect(await store.pendingReview()).toMatchObject({ stage: "lenses" });
+    expect(await store.seals()).toEqual([]);
+    await rm(join(store.worktreeDir, "open.json"), { recursive: true });
+    const again = await run({ action: "capture", lens: "security" }, lensResult([finding()]));
+    expect(again.body).toMatchObject({ outcome: "correction_required" });
+    expect(await store.openCorrection()).toBeDefined();
+  });
+
+  it("refuses the old nonce of a lens after its retry was issued", async () => {
+    await review("security");
+    const old = nonces.get(`${repo}:security`);
+    const partial = await run({ action: "capture", lens: "security" }, lensResult([], false));
+    expect(partial.body).toMatchObject({ outcome: "review_pending" });
+    expect(nonces.get(`${repo}:security`)).not.toBe(old);
+    const stale = await run({ action: "capture", lens: "security" }, { ...lensResult(), nonce: old });
+    expect(stale.code).toBe(1);
+    expect(stale.output).toMatch(/nonce mismatch/);
+    expect(await store.seals()).toEqual([]);
+    expect((await run({ action: "capture", lens: "security" }, lensResult())).body).toMatchObject({ outcome: "approved" });
+  });
+});
+
+describe("review state left by an older version", () => {
+  it("says so when capture finds no review but the shared pending.json is there", async () => {
+    await mkdir(store.dir, { recursive: true });
+    await writeFile(join(store.dir, "pending.json"), "{}");
+    const r = await run({ action: "capture", lens: "security" }, lensResult());
+    expect(r.code).toBe(1);
+    expect(r.output).toMatch(/There is no review waiting; run factory check review first\. An older version left pending\.json in .*not read any more/);
+    expect(await readFile(join(store.dir, "pending.json"), "utf8")).toBe("{}");
+  });
+
+  it("says so when confirm finds no correction but the shared open.json is there", async () => {
+    await mkdir(store.dir, { recursive: true });
+    await writeFile(join(store.dir, "open.json"), "{}");
+    const r = await run({ action: "confirm" });
+    expect(r.code).toBe(1);
+    expect(r.output).toMatch(/There is no correction waiting; run factory check review first\. An older version left open\.json in /);
+  });
+
+  it("says so when capture --confirm finds no confirmation but the shared open.json is there", async () => {
+    await mkdir(store.dir, { recursive: true });
+    await writeFile(join(store.dir, "open.json"), "{}");
+    const r = await run({ action: "capture", confirm: true }, { results: [], onTopic: true, offTopicPaths: [] });
+    expect(r.code).toBe(1);
+    expect(r.output).toMatch(/No confirmer result is expected; run factory check confirm first\. An older version left open\.json in /);
+  });
+
+  it("does not blame the older files when a live correction is just not confirming yet", async () => {
+    await review("security");
+    await run({ action: "capture", lens: "security" }, lensResult([finding()]));
+    await mkdir(store.dir, { recursive: true });
+    await writeFile(join(store.dir, "open.json"), "{}");
+    await writeFile(join(store.dir, "pending.json"), "{}");
+    const r = await run({ action: "capture", confirm: true }, { results: [], onTopic: true, offTopicPaths: [] });
+    expect(r).toMatchObject({ code: 1, output: "No confirmer result is expected; run factory check confirm first." });
+  });
+
+  it("keeps the plain message when there is no older state", async () => {
+    const r = await run({ action: "confirm" });
+    expect(r).toMatchObject({ code: 1, output: "There is no correction waiting; run factory check review first." });
   });
 });

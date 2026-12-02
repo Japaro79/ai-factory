@@ -63,7 +63,7 @@ factory setup install --preset minimal   # what to install: full (default), mini
 factory setup sync                       # refresh only the agents already installed (after a pull)
 factory setup uninstall [--dry-run]      # remove the harness from the agents that have it; or --agent codex
 factory setup doctor                     # read-only health check; --json for a machine-readable report
-factory setup restore <backup id>        # undo, with the id printed by install, sync or uninstall
+factory setup restore <backup id>        # undo, with an id printed by install, sync or uninstall; one id per run (a second id is refused)
 factory config                           # the same install, sync, uninstall, subagent models, Checkpoint switch, projects and doctor in a terminal UI
 ```
 
@@ -146,6 +146,12 @@ be removed (`would remove <file>` or `would remove entries from <file>`). Switch
 block added to an instruction file goes after the blocks already there. With `minimal`, `--style` is stored but not
 applied, and a note says so. `uninstall` removes everything of ours whatever the preset, and `doctor` checks each agent
 against the stored preset.
+
+The preset is one setting for every agent, so `--preset` together with `--agent` is refused, before anything is
+written, when it would change the stored preset (run it without `--agent`); it is accepted when it equals the stored
+one (full when none is stored). If removing what a preset leaves out fails partway (a file that is locked, for
+example), that agent is reported as `stopped after removing what the preset leaves out` with its backup id and the
+`factory setup restore <id>` line, which brings every file back; the other agents carry on.
 
 `uninstall` acts on the same installed agents, backs up every file first, and removes only our content: the
 `ai-factory` rule blocks (an instruction file left with nothing else stays as an empty file), and our Antigravity rule
