@@ -134,10 +134,8 @@ describe("freezeCandidate edge cases", () => {
 
   it("starts from an empty index when .git/index is missing, and does not create it", async () => {
     await rm(join(repo, ".git", "index"));
-    await writeFile(join(repo, "a.ts"), "export const a = 2;
-");
-    await writeFile(join(repo, "n.ts"), "x
-");
+    await writeFile(join(repo, "a.ts"), "export const a = 2;\n");
+    await writeFile(join(repo, "n.ts"), "x\n");
     const c = await freezeCandidate(repo);
     expect(c.changes.map((x) => x.path).sort()).toEqual(["a.ts", "n.ts"]);
     await expect(stat(join(repo, ".git", "index"))).rejects.toThrow();
