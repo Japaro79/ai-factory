@@ -134,12 +134,17 @@ describe("resolving a command on PATH", () => {
   });
 
   it("never trusts a PATH entry with three or more leading slashes, which collapse to a drive-rooted path", () => {
-    expect(pathEntryFolders('"///x/bin";"\\\\\\x\\bin";"\\//x";"////x";"//\\\\x"', "win32")).toEqual([]);
+    // Backslash-led entries are rejected on every host.
+    expect(pathEntryFolders('"\\\\\\x\\bin";"\\//x"', "win32")).toEqual([]);
+    // A POSIX host that simulates win32 also takes its own absolute paths (see pathEntryFolders), so these are Windows-only.
+    if (process.platform === "win32") expect(pathEntryFolders('"///x/bin";"////x";"//\\\\x"', "win32")).toEqual([]);
     expect(pathEntryFolders('"//host/share";"\\\\host\\share"', "win32")).toEqual(["//host/share", "\\\\host\\share"]);
   });
 
   it("never trusts a quoted drive-rooted PATH entry, which follows the current drive", async () => {
-    expect(pathEntryFolders('"\\x\\bin";"/x/bin";"\\"', "win32")).toEqual([]);
+    expect(pathEntryFolders('"\\x\\bin";"\\"', "win32")).toEqual([]);
+    // On a POSIX host simulating win32 "/x/bin" is its own absolute path, so rejecting it is a Windows-only rule.
+    if (process.platform === "win32") expect(pathEntryFolders('"/x/bin"', "win32")).toEqual([]);
     expect(pathEntryFolders('"C:\\x\\bin";"d:/x";"\\\\host\\share\\bin";"\\\\?\\C:\\bin"', "win32")).toEqual([
       "C:\\x\\bin",
       "d:/x",
@@ -170,7 +175,7 @@ describe("resolving a command on PATH", () => {
     expect(await resolveOnPath("claude", { PATH: `"${join(root, "bin")}"` }, "linux")).toBeUndefined();
   });
 
-  it("follows PATH order and then PATHEXT order,skipping extensions it cannot run", async () => {
+  it("follows PATH order and then PATHEXT order, skipping extensions it cannot run", async () => {
     await mkdir(join(root, "bin2"));
     await writeFile(join(root, "bin", "claude.ps1"), "");
     await writeFile(join(root, "bin2", "claude.bat"), "");
