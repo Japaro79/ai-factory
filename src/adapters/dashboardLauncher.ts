@@ -43,6 +43,17 @@ export async function ensureDashboard(port: number, deps: DashboardLauncherDeps)
   }
 }
 
+/**
+ * Starts `factory <args>` as a detached child that outlives this process: the same runtime, with execArgv carrying
+ * tsx's loader so the TypeScript CLI runs exactly as this process does. Never a shell, so no argument is parsed.
+ */
+export function spawnFactoryCli(cliPath: string, cwd: string): (args: string[]) => void {
+  return (args) => {
+    const child = spawn(process.execPath, [...process.execArgv, cliPath, ...args], { cwd, detached: true, stdio: "ignore", windowsHide: true, shell: false });
+    child.unref();
+  };
+}
+
 /** Real dependencies: HTTP probe, detached `factory dashboard` with this same runtime, and the OS browser. */
 export function systemDashboardDeps(cliPath: string, cwd: string): DashboardLauncherDeps {
   return {
@@ -56,14 +67,7 @@ export function systemDashboardDeps(cliPath: string, cwd: string): DashboardLaun
       }
     },
     start: (port) => {
-      // execArgv carries tsx's loader, so the child runs the TypeScript CLI exactly as this process does.
-      const child = spawn(process.execPath, [...process.execArgv, cliPath, "dashboard", "--port", String(port)], {
-        cwd,
-        detached: true,
-        stdio: "ignore",
-        windowsHide: true,
-      });
-      child.unref();
+      spawnFactoryCli(cliPath, cwd)(["dashboard", "--port", String(port)]);
     },
     open: async (url) => {
       const [command, args] =

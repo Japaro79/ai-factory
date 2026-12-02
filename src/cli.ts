@@ -28,7 +28,8 @@ Usage:
   factory add --repo <path> [--name <name>]   Init the repo if needed and register it as a factory project.
               [--config <path>]               Register with an existing config instead of writing one into the repo.
   factory projects                            List the registered projects.
-  factory dashboard [--port 4747]             Live local view of the runs of every registered project.
+  factory dashboard [--port 4747]             Live local view of every project's runs, plus a panel to plan ideas, request
+                                              changes and resolve stopped phases (127.0.0.1 only, token-protected).
   factory setup install [--agent a,b] [--dry-run]  Install the harness (rules, skills, agents, MCP, hooks, guard) into
                                               Claude Code, Codex, OpenCode and Antigravity, backing up every file.
               [--style mentor|neutral|none]   Response style (default mentor; none leaves yours alone). Stored, so
@@ -361,7 +362,26 @@ async function main(): Promise<number> {
 
   if (command === "dashboard") {
     const sources = async () => (await registry.list()).map((p) => ({ project: p.name, dir: runsDirFor(p.configPath) }));
-    const url = await startDashboard(sources, Number(values.port));
+    const { localActions } = await import("./dashboard/actions.ts");
+    const { JsonPlanStore } = await import("./adapters/planStore.ts");
+    const { JsonPhaseStateStore } = await import("./adapters/phaseStateStore.ts");
+    const { JsonlAudit } = await import("./adapters/jsonlAudit.ts");
+    const { spawnFactoryCli } = await import("./adapters/dashboardLauncher.ts");
+    const { DEFAULT_PLANNER_MODEL, DEFAULT_PLANNER_EFFORT } = await import("./commands/plan.ts");
+    const actions = localActions({
+      plans: new JsonPlanStore(),
+      registry,
+      phaseStore: new JsonPhaseStateStore(),
+      planner: async ({ dryRun }) =>
+        dryRun
+          ? new (await import("./adapters/offlinePlanner.ts")).OfflinePlanner()
+          : new (await import("./adapters/claudePlanner.ts")).ClaudePlanner({ model: DEFAULT_PLANNER_MODEL, effort: DEFAULT_PLANNER_EFFORT, maxTurns: 6 }),
+      auditFor: (project) => new JsonlAudit(runsDirFor(project.configPath)),
+      spawnFactory: spawnFactoryCli(fileURLToPath(import.meta.url), process.cwd()),
+      memory: new JsonlMemory(),
+    });
+    // A fresh random token per start: it travels only inside the page this server serves.
+    const url = await startDashboard(sources, Number(values.port), { actions });
     console.log(`AI Factory dashboard: ${url} (Ctrl+C to stop)`);
     return new Promise<number>(() => {}); // keep serving until interrupted
   }
