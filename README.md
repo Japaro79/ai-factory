@@ -88,6 +88,7 @@ factory run --config <file> --task-file <task.md>             a local markdown t
 factory poll [--project <name>] [--dry-run]                   open issues labeled "factory"; all projects when none is given
 factory check-config --project <name>                         print the resolved target, checks and limits
 factory dashboard [--port 4747]                               live dashboard over every registered project
+factory plan new|revise|approve|show|list                      plan an app in text until you approve it (see "Plan an app")
 factory mcp                                                   serve the lessons and the session memory over MCP (stdio)
 factory memory export [--project <p>] [--file <f>]            notes and lessons as JSON lines, to stdout or a new file
 factory memory import --file <f>                              add an export's notes and lessons, skipping those already stored
@@ -95,6 +96,25 @@ factory --version                                             print the installe
 ```
 
 `run` and `poll` also start the dashboard in the background unless one is already running (`--no-dashboard` to skip).
+
+## Plan an app
+
+Describe an app in plain text and say where it runs (`pc`, `mobile` or `both`). You never pick the technology: the
+planner proposes a justified stack, the screens and features, the data, the phases and the risks. Refine the plan in
+text until you approve it; every version is kept.
+
+```
+factory plan new --platform <pc|mobile|both> --text "<idea>" [--dry-run] [--json]   propose plan v1
+factory plan revise <id> --text "<feedback>" [--dry-run] [--json]                   add the next version
+factory plan approve <id> [--version N]                                             approve the latest (or version N)
+factory plan show <id> [--version N] [--json]                                       print a version
+factory plan list [--json]                                                          every plan and its status
+```
+
+Plans live in `~/.ai-factory/plans/<id>/`: `plan.json` (the whole record) and `v1.md`, `v2.md`, ... (one readable file
+per version, never overwritten). An approved plan cannot be revised. The planner is an AI with no tools (`--model`,
+default `claude-opus-5-5`; `--effort`, default `high`); `--dry-run` plans offline from a fixed template, with no AI
+call, so you can try the whole flow for free.
 
 ## Global technical memory
 

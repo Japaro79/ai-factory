@@ -57,6 +57,11 @@ Usage:
   factory gate init|review|capture|run         Commit gate: your agent's check-gate subagent checks the staged files
                                               against the repo rules (AGENTS.md) and seals them; the pre-commit hook
                                               only checks the seal (no AI call). Run "factory gate" for its options.
+  factory plan new|revise|approve|show|list   Plan an app in text: describe the idea and the platform (pc, mobile or both);
+                                              the factory proposes the stack, features, data and phases, and you refine
+                                              the plan until you approve it. Every version is kept. Run "factory plan".
+              [--dry-run]                     Plan offline with a fixed template, no AI call.
+              [--model <m>] [--effort <e>]    The planner AI (default claude-opus-5-5, effort high).
   factory usage [record --agent <a> --event <e>]  Show (or record) the local usage log; nothing leaves the machine.
   factory check assess|review|capture|confirm|receipt|mode|hook  Checkpoint: review a change at the depth its
                                               risk calls for, with the agent's own check-* subagents (no AI call
@@ -89,6 +94,10 @@ const OPTIONS = {
   repo: { type: "string" },
   project: { type: "string" },
   text: { type: "string" },
+  platform: { type: "string" },
+  model: { type: "string" },
+  effort: { type: "string" },
+  "plan-version": { type: "string" },
   name: { type: "string" },
   agent: { type: "string" },
   style: { type: "string" },
@@ -129,7 +138,10 @@ function unsupportedOptions(values: Record<string, unknown>, allowed: readonly s
 }
 
 async function main(): Promise<number> {
-  const { values, positionals } = parseArgs({ allowPositionals: true, options: OPTIONS });
+  // --version is a boolean flag everywhere else; `plan approve|show` takes a number, so it is renamed for plan only.
+  const rawArgs = process.argv.slice(2);
+  const args = rawArgs[0] === "plan" ? rawArgs.map((a) => (a === "--version" ? "--plan-version" : a)) : rawArgs;
+  const { values, positionals } = parseArgs({ args, allowPositionals: true, options: OPTIONS });
   const command = positionals[0];
   if (values.version && process.argv.length > 3) {
     // -v after a command must not swallow it: the version flag is only valid on its own.
@@ -229,6 +241,29 @@ async function main(): Promise<number> {
     // review, capture and run make no AI call; --no-cache is accepted for old hooks and ignored (run only reads seals).
     const { gateCommand } = await import("./checkpoint/cli.ts");
     const { code, output, stderr } = await gateCommand({ action: positionals[1], cwd, file: values.file });
+    if (output) (stderr ? console.error : console.log)(output);
+    return code;
+  }
+
+  if (command === "plan") {
+    const unsupported = unsupportedOptions(values, ["text", "platform", "dry-run", "json", "model", "effort", "plan-version"]);
+    if (unsupported.length) {
+      console.error(`plan does not support ${unsupported.map((name) => `--${name}`).join(", ")}`);
+      return 1;
+    }
+    const { planCommand } = await import("./commands/plan.ts");
+    const { JsonPlanStore } = await import("./adapters/planStore.ts");
+    const { code, output, stderr } = await planCommand(
+      { action: positionals[1], id: positionals[2], platform: values.platform, text: values.text, version: values["plan-version"], dryRun: values["dry-run"] === true, json: values.json === true, model: values.model, effort: values.effort },
+      {
+        store: new JsonPlanStore(),
+        planner: async ({ dryRun, model, effort }) => {
+          if (dryRun) return new (await import("./adapters/offlinePlanner.ts")).OfflinePlanner();
+          return new (await import("./adapters/claudePlanner.ts")).ClaudePlanner({ model, effort, maxTurns: 6 });
+        },
+        memory: values["dry-run"] === true ? undefined : new JsonlMemory(),
+      },
+    );
     if (output) (stderr ? console.error : console.log)(output);
     return code;
   }
