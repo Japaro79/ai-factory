@@ -195,8 +195,12 @@ describe("Checkpoint state", () => {
     const id = out.lines[0]!.text.match(/backup (\S+) \(undo: factory setup restore \S+\)/)?.[1];
     expect(id).toBeDefined();
     expect(out.lines.at(-1)!.error).toBe(true);
-    await env.backups.restore(id!);
     expect(await read(store.dir)).toBe("a file where the folder should be");
+    // The blocking file is ours alone to remove: on POSIX, removing a path under a plain file fails with ENOTDIR (Windows
+    // says ENOENT), so the backup is restored once nothing is in the way. The backup knows the switch file did not exist.
+    await rm(store.dir);
+    await env.backups.restore(id!);
+    expect(await read(repoFile(repo, checkFile()))).toBeUndefined();
   });
 
   it("writes the very bytes `factory check mode on|off --scope` writes, keeping other keys of check.json", async () => {
