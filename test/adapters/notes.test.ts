@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { projectNameFor, SqliteNotes } from "../../src/adapters/notes.ts";
 
 let dir: string;
@@ -97,7 +97,7 @@ describe("SqliteNotes.migrateLegacy", () => {
 
     expect(result.moved).toBe(2);
     expect(result.conflicts).toEqual([]);
-    expect(result.backup).toMatch(/notes\.db\.bak-\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d\.\d{3}Z-\d+$/);
+    expect(result.backup).toMatch(/notes\.db\.bak-\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d\.\d{3}Z-\d+-[0-9a-f]{8}$/);
     expect(await backups()).toHaveLength(1);
     expect(rowCount(result.backup!)).toBe(3);
     expect(rowCount(result.backup!, "shop")).toBe(2);
@@ -187,6 +187,21 @@ describe("SqliteNotes.migrateLegacy", () => {
       expect(await backups()).toHaveLength(1);
       expect(notes.recent({ project: ID, limit: 10 })).toHaveLength(1);
     } finally {
+      other.close();
+    }
+  });
+
+  it("names each backup apart when two migrations in one process start in the same millisecond", async () => {
+    notes.save({ project: "shop", type: "decision", title: "Use Vitest", content: "ESM support" });
+    const other = new SqliteNotes(join(dir, "memory", "notes.db"));
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-12-03T10:00:00.000Z") });
+    try {
+      beforeTransaction(() => other.migrateLegacy("shop", ID, join(dir, "memory")));
+      expect(notes.migrateLegacy("shop", ID, join(dir, "memory"))).toEqual({ moved: 0, conflicts: [] });
+      expect(await backups()).toHaveLength(1);
+      expect(notes.recent({ project: ID, limit: 10 })).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
       other.close();
     }
   });

@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { mkdirSync, rmSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -316,7 +317,9 @@ export class SqliteNotes {
         // another session writes, so there is no torn copy and no -wal/-shm pair to copy along. VACUUM cannot run
         // inside a transaction, so the transaction below proves the backup still holds every row it will touch.
         mkdirSync(backupDir, { recursive: true });
-        backup = join(backupDir, `${basename(this.file)}.bak-${new Date().toISOString().replaceAll(":", "-")}-${process.pid}`);
+        // The random part keeps two migrations of one process apart when they start in the same millisecond.
+        const stamp = `${new Date().toISOString().replaceAll(":", "-")}-${process.pid}-${randomUUID().slice(0, 8)}`;
+        backup = join(backupDir, `${basename(this.file)}.bak-${stamp}`);
         this.db.prepare("VACUUM INTO ?").run(backup);
       }
       let keep = false;
