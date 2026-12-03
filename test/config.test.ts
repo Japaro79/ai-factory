@@ -49,17 +49,33 @@ describe("the AI provider per role", () => {
     await expect(load((raw) => delete raw.reviewers.ux.model)).rejects.toThrow();
   });
 
-  for (const role of ["builder", "specWriter"] as const) {
-    it(`refuses codex on the ${role} with a message naming the fix`, async () => {
-      const error = await load((raw) => {
-        raw[role] = { ...raw[role], provider: "codex" };
-      }).catch((e: unknown) => e);
-      expect(error).toBeInstanceOf(Error);
-      expect((error as Error).message).toBe(
-        `codex is supported for reviewers and the lesson writer only (issue #26); set provider to "claude" for ${role}`,
-      );
+  it("accepts codex on the spec writer, with the opt-in", async () => {
+    const config = await load((raw) => {
+      raw.specWriter = { provider: "codex", allowUnconfinedReads: true };
     });
-  }
+    expect(config.specWriter).toMatchObject({ provider: "codex", allowUnconfinedReads: true });
+  });
+
+  it("refuses codex on the builder with a message naming the fix", async () => {
+    const error = await load((raw) => {
+      raw.builder = { ...raw.builder, provider: "codex" };
+    }).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toBe(
+      'codex is supported for the spec writer, reviewers and the lesson writer only; set provider to "claude" for builder',
+    );
+  });
+
+  it("refuses maxTurns and a missing opt-in on a codex spec writer, naming the role", async () => {
+    const turns = await load((raw) => {
+      raw.specWriter = { provider: "codex", maxTurns: 30, allowUnconfinedReads: true };
+    }).catch((e: unknown) => e);
+    expect((turns as Error).message).toBe("codex has no maxTurns setting; remove maxTurns from specWriter");
+    const optIn = await load((raw) => {
+      raw.specWriter = { provider: "codex" };
+    }).catch((e: unknown) => e);
+    expect((optIn as Error).message).toContain('set "allowUnconfinedReads": true on specWriter');
+  });
 
   it("refuses maxTurns on a codex role, which has no turn limit, naming the role", async () => {
     const reviewer = await load((raw) => {
