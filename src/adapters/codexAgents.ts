@@ -2,11 +2,11 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
-import { AgentFailure, type AgentResult, type LessonWriter, type Reviewer, type Workspace } from "../application/ports.ts";
-import type { ReviewLens, ReviewVerdict, Spec, Task } from "../domain/types.ts";
-import { lessonsSchema, verdictSchema, type AgentContext } from "./claudeAgents.ts";
+import { AgentFailure, type AgentResult, type LessonWriter, type Reviewer, type SpecWriter, type Workspace } from "../application/ports.ts";
+import type { Lesson, ReviewLens, ReviewVerdict, Spec, Task } from "../domain/types.ts";
+import { lessonsSchema, specSchema, verdictSchema, type AgentContext } from "./claudeAgents.ts";
 import { runProcess, type ProcessRunner } from "./commandRunner.ts";
-import { lessonWriterPrompt, reviewerPrompt, SYSTEM_LESSON_WRITER, SYSTEM_REVIEWER } from "./prompts.ts";
+import { lessonWriterPrompt, reviewerPrompt, SYSTEM_LESSON_WRITER, SYSTEM_REVIEWER, SYSTEM_SPEC_WRITER, specWriterPrompt } from "./prompts.ts";
 
 /* The read-only factory roles on OpenAI's Codex CLI (`codex exec`), behind the same ports as the Claude adapters. */
 
@@ -115,6 +115,22 @@ async function readAnswer<S extends z.ZodType>(file: string, schema: S): Promise
   }
   const parsed = schema.safeParse(json);
   return parsed.success ? { ok: true, output: parsed.data } : { ok: false, problem: `the final message does not match the schema: ${parsed.error.message}` };
+}
+
+/** Writes the spec from a read-only look at the worktree, like the Claude spec writer. */
+export class CodexSpecWriter implements SpecWriter {
+  constructor(
+    private readonly settings: CodexSettings,
+    private readonly ctx: AgentContext,
+    private readonly run: ProcessRunner = runProcess,
+  ) {}
+
+  write(task: Task, ws: Workspace, lessons: Lesson[] = []): Promise<AgentResult<Spec>> {
+    return runCodex(
+      { prompt: specWriterPrompt(task, this.ctx.brain, lessons), systemAppend: SYSTEM_SPEC_WRITER, workspace: ws.path, settings: this.settings, schema: specSchema },
+      this.run,
+    );
+  }
 }
 
 export class CodexReviewer implements Reviewer {

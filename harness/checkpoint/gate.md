@@ -16,7 +16,8 @@ Read only the change file the task names: never the live worktree, the index, HE
   not touch.
 - Each violation names its `location` (`path:line`), the `rule` it breaks (quoted or closely paraphrased from the rules)
   and the concrete `issue`.
-- No violations means `passed` with an empty list.
+- No violations means `passed` with an empty list; `failed` always lists at least one. A result that contradicts
+  itself is refused.
 
 ## Result
 

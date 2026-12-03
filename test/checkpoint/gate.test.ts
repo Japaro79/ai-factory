@@ -70,6 +70,33 @@ describe("factory gate init", () => {
     // Blocking is the default: a commit without a seal does not go through.
     expect(JSON.parse(await readFile(join(repo, ".factory", "gate.json"), "utf8"))).toMatchObject({ rules: "AGENTS.md", strict: true });
   });
+
+  it("sets up a repository with no commits yet, whose first commit is then reviewed against an empty base", async () => {
+    const fresh = await mkdtemp(join(tmpdir(), "factory-gate-fresh-"));
+    try {
+      const g = (...args: string[]) => execFileSync("git", args, { cwd: fresh, encoding: "utf8" }).trim();
+      g("init", "-q", "-b", "main");
+      expect(await initGate(fresh, ["node", "/opt/f/cli.ts"])).toEqual(["created .factory/gate.json", "installed the pre-commit hook"]);
+      await writeFile(join(fresh, "AGENTS.md"), "REJECT if:\n- console.log in production code\n");
+      await writeFile(join(fresh, "b.ts"), "export const b = 1;\n");
+      g("add", "b.ts");
+      const review = await gateCommand({ action: "review", cwd: fresh }, { globalRules: missingRules() });
+      expect(review.code).toBe(2);
+      expect(JSON.parse(review.output)).toMatchObject({ outcome: "gate_pending" });
+      expect((await runGate(fresh)).code).toBe(1); // still unsealed, so the strict default blocks it
+    } finally {
+      await rm(fresh, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses a folder that is not a git repository with a clear message", async () => {
+    const plain = await mkdtemp(join(tmpdir(), "factory-gate-plain-"));
+    try {
+      await expect(initGate(plain, ["node", "/opt/f/cli.ts"])).rejects.toThrow(/^gate: .* is not inside a git repository\.$/);
+    } finally {
+      await rm(plain, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("factory gate without a known action", () => {
@@ -79,6 +106,11 @@ describe("factory gate without a known action", () => {
       expect(r).toMatchObject({ code: 1, stderr: true });
       expect(r.output).toContain("factory gate <action>");
     }
+  });
+
+  it("says first which action is missing or unknown", async () => {
+    expect((await gateCommand({ action: undefined, cwd: repo })).output.split("\n")[0]).toBe("factory gate: choose an action: init, review, capture or run.");
+    expect((await gateCommand({ action: "bogus", cwd: repo })).output.split("\n")[0]).toBe('factory gate: unknown action "bogus".');
   });
 });
 
@@ -184,6 +216,35 @@ describe("factory gate capture", () => {
     // Nothing was consumed: once the staged change is back, the same task's result is still taken.
     await writeFile(join(repo, "a.ts"), "export const a = 2;\n");
     git("add", "a.ts");
+    expect((await gate({ action: "capture" }, passed(r.body.task.nonce))).code).toBe(0);
+  });
+
+  it("refuses a result whose status contradicts its violations, storing nothing and keeping the review waiting", async () => {
+    const r = await stageAndReview();
+    const nonce = r.body.task.nonce;
+    const passedWithViolations = await gate({ action: "capture" }, { ...failed(nonce), status: "passed" });
+    expect(passedWithViolations.code).toBe(1);
+    expect(passedWithViolations.output).toContain(
+      'The gate result says "passed" but lists 1 violation; a passed result has no violations and a failed one lists at least one. Nothing was stored.',
+    );
+    const failedWithout = await gate({ action: "capture" }, { ...passed(nonce), status: "failed" });
+    expect(failedWithout.code).toBe(1);
+    expect(failedWithout.output).toContain(
+      'The gate result says "failed" but lists no violations; a passed result has no violations and a failed one lists at least one. Nothing was stored.',
+    );
+    expect(await sealCount()).toBe(0);
+    expect(await runGate(repo)).toMatchObject({ code: 1 });
+    // The review is still waiting: a consistent result for the same task is taken.
+    expect(existsSync(r.body.task.changeFile)).toBe(true);
+    expect((await gate({ action: "capture" }, passed(nonce))).code).toBe(0);
+  });
+
+  it("refuses a missing --file with a clear message, storing nothing", async () => {
+    const r = await stageAndReview();
+    const out = await gate({ action: "capture", file: join(home, "missing.json") });
+    expect(out.code).toBe(1);
+    expect(out.output).toContain(`The result file ${join(home, "missing.json")} does not exist; nothing was stored.`);
+    expect(out.output).not.toMatch(/ENOENT/);
     expect((await gate({ action: "capture" }, passed(r.body.task.nonce))).code).toBe(0);
   });
 
