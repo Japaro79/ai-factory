@@ -44,17 +44,14 @@ afterEach(async () => {
 });
 
 describe("GhMerger", () => {
-  it("looks up the head sha, then merges with --merge --match-head-commit so a later push cannot slip in", async () => {
+  it("merges with --merge --match-head-commit at the reviewed commit, so a later push cannot slip in", async () => {
     await installStub(0);
-    await new GhMerger().merge("https://github.com/acme/shop/pull/7");
-    expect(await calls()).toEqual([
-      ["pr", "view", "https://github.com/acme/shop/pull/7", "--json", "headRefOid"],
-      ["pr", "merge", "https://github.com/acme/shop/pull/7", "--merge", "--match-head-commit", "abc123def"],
-    ]);
+    await new GhMerger().merge("https://github.com/acme/shop/pull/7", "abc123def");
+    expect(await calls()).toEqual([["pr", "merge", "https://github.com/acme/shop/pull/7", "--merge", "--match-head-commit", "abc123def"]]);
   });
 
   it("throws with gh's message when the merge is refused", async () => {
     await installStub(1);
-    await expect(new GhMerger().merge("https://github.com/acme/shop/pull/7")).rejects.toThrow(/merge refused/);
+    await expect(new GhMerger().merge("https://github.com/acme/shop/pull/7", "abc123def")).rejects.toThrow(/merge refused/);
   });
 });

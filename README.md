@@ -160,7 +160,8 @@ returned a verdict with no `blocker` and no `major` finding (minor findings neve
 a failed check, a missing reviewer, a failed merge, or the round or cost limit, the factory stops, saves the phase as
 `waiting-human` with the reason and the PR, and waits for you. Nothing after that phase runs until you decide:
 `merged` (you merged it yourself), `retry` (build it again) or `skip`. The merge uses
-`gh pr merge --merge --match-head-commit <sha>`, so a commit pushed after the review is never merged unreviewed.
+`gh pr merge --merge --match-head-commit <sha>` with the commit the checks and reviewers saw, so a commit pushed
+after the review makes the merge fail and the phase wait for you, never merged unreviewed.
 
 The state is kept in `<repo>/.factory/phases.json`. This feature adds no new agent tools.
 

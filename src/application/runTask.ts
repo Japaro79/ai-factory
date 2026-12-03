@@ -138,6 +138,8 @@ export async function runTask(externalId: number, deps: FactoryDeps, settings: F
     const risk = classifyRisk(summary, settings.riskRules, signal);
     await audit.record({ taskId: task.id, step: "risk", outcome: "ok", detail: risk });
 
+    // Read before the push: this is the commit the checks and reviewers saw, and the only one an auto-merge may land.
+    const headSha = await workspaces.headCommit(ws);
     await workspaces.push(ws);
     const labels = ["factory", `factory:risk-${risk.level}`, ...(decision.approved ? [] : ["factory:needs-human"])];
     const prUrl = await publisher.open(ws, {
@@ -155,7 +157,7 @@ export async function runTask(externalId: number, deps: FactoryDeps, settings: F
     // Only costly runs teach something: a first-round approval has nothing worth remembering.
     if (failures.length > 0) budget.spent += await learnLessons(task, spec, failures, deps, settings);
 
-    return { status: "pr-opened", prUrl, approved: decision.approved, risk, rounds, costUsd: budget.spent, checksPassed, verdicts, missingLenses };
+    return { status: "pr-opened", prUrl, headSha, approved: decision.approved, risk, rounds, costUsd: budget.spent, checksPassed, verdicts, missingLenses };
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
     if (task) {

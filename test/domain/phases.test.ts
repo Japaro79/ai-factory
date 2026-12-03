@@ -28,6 +28,7 @@ const finding = (severity: Finding["severity"]): Finding => ({ severity, file: "
 const opened = (over: Partial<Extract<TaskOutcome, { status: "pr-opened" }>> = {}): TaskOutcome => ({
   status: "pr-opened",
   prUrl: "https://github.com/acme/shop/pull/1",
+  headSha: "abc1234",
   approved: true,
   risk: { level: "low", reasons: [] },
   rounds: 1,

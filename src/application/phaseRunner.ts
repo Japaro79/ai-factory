@@ -76,7 +76,8 @@ export async function runPhases(input: { record: PlanRecord }, deps: PhaseRunner
     let reason = decision.merge ? undefined : decision.reason;
     if (decision.merge) {
       try {
-        await merger.merge((outcome as Extract<TaskOutcome, { status: "pr-opened" }>).prUrl);
+        const opened = outcome as Extract<TaskOutcome, { status: "pr-opened" }>;
+        await merger.merge(opened.prUrl, opened.headSha);
       } catch (error) {
         reason = `the merge failed: ${errorText(error)}`;
       }

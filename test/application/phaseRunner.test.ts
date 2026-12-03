@@ -27,6 +27,7 @@ type Opened = Extract<TaskOutcome, { status: "pr-opened" }>;
 const good = (n: number): Opened => ({
   status: "pr-opened",
   prUrl: `https://github.com/acme/shop/pull/${n}`,
+  headSha: "abc1234",
   approved: true,
   risk: { level: "low", reasons: [] },
   rounds: 1,

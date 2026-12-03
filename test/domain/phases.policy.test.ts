@@ -5,7 +5,7 @@ import { REVIEW_LENSES, type ReviewLens, type Severity, type TaskOutcome } from 
 import { FakePublisher, FakeSource, FakeSpecWriter, FakeWorkspaces, MemoryAudit, RecordingBuilder, ScriptedChecks, ScriptedReviewer, passing } from "../application/fakes.ts";
 
 type Opened = Extract<TaskOutcome, { status: "pr-opened" }>;
-const base = (): Opened => ({ status: "pr-opened", prUrl: "https://github.com/a/b/pull/1", approved: true, risk: { level: "low", reasons: [] }, rounds: 1, costUsd: 1, checksPassed: true, verdicts: REVIEW_LENSES.map((lens) => ({ lens, summary: "ok", findings: [] })), missingLenses: [] });
+const base = (): Opened => ({ status: "pr-opened", prUrl: "https://github.com/a/b/pull/1", headSha: "abc1234", approved: true, risk: { level: "low", reasons: [] }, rounds: 1, costUsd: 1, checksPassed: true, verdicts: REVIEW_LENSES.map((lens) => ({ lens, summary: "ok", findings: [] })), missingLenses: [] });
 
 describe("S19 mergeDecision truth table", () => {
   const sev: Array<Severity | null> = [null, "minor", "major", "blocker"];
