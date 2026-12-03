@@ -229,7 +229,7 @@ where the last one stopped:
   tool reports the project it used and also accepts an explicit `project`; an old folder name still finds the notes that were moved to the id and any left under it.
 - **One-time migration.** Notes used to be stored under the folder name. The first time a repository with a remote
   opens memory, its folder name's notes move to the new id in one transaction, after a full backup of the store next
-  to it (`notes.db.bak-<ISO time with ":" replaced by "-">-<pid>`); the first `memory_context` reports the move and the
+  to it (`notes.db.bak-<ISO time with ":" replaced by "-">-<pid>-<8 random hex>`); the first `memory_context` reports the move and the
   backup path once. It runs once per folder name: running it again changes nothing. The backup is checked inside the write lock: if another session changed the rows of either name
   after it was taken it is deleted and retaken (up to 5 times, then the migration fails), and a backup that is not
   used is deleted. If the migration fails, the session keeps the old name (or uses the id when another process
