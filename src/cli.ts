@@ -60,9 +60,11 @@ Usage:
   factory gate init|review|capture|run         Commit gate: your agent's check-gate subagent checks the staged files
                                               against the repo rules (AGENTS.md) and seals them; the pre-commit hook
                                               only checks the seal (no AI call). Run "factory gate" for its options.
-  factory create <plan id> --name <name> --parent <dir> --owner <github owner> [--dry-run] [--json]
+  factory create <plan id> --name <name> --parent <dir> --owner <github owner> [--run-phases] [--dry-run] [--json]
                                               Create the app from an approved plan: folder, scaffold, git, docs, registry
                                               and (without --dry-run) a private GitHub repository with the first push.
+                                              --run-phases then builds its phases (like "phases run"), recording the
+                                              progress in the plan folder (build.json); refused with --dry-run.
   factory plan new|revise|approve|show|list   Plan an app in text: describe the idea and the platform (pc, mobile or both);
                                               the factory proposes the stack, features, data and phases, and you refine
                                               the plan until you approve it. Every version is kept. Run "factory plan".
@@ -141,6 +143,7 @@ const OPTIONS = {
   force: { type: "boolean", default: false },
   check: { type: "boolean", default: false },
   "no-dashboard": { type: "boolean", default: false },
+  "run-phases": { type: "boolean", default: false },
   help: { type: "boolean", short: "h" },
   version: { type: "boolean", short: "v" },
 } as const satisfies NonNullable<ParseArgsConfig["options"]>;
@@ -286,7 +289,7 @@ async function main(): Promise<number> {
   }
 
   if (command === "create") {
-    const unsupported = unsupportedOptions(values, ["name", "parent", "owner", "dry-run", "json"]);
+    const unsupported = unsupportedOptions(values, ["name", "parent", "owner", "dry-run", "json", "run-phases"]);
     if (unsupported.length) {
       console.error(`create does not support ${unsupported.map((name) => `--${name}`).join(", ")}`);
       return 1;
@@ -297,9 +300,33 @@ async function main(): Promise<number> {
     const { GitCli } = await import("./adapters/gitRepo.ts");
     const { GhRepoHost } = await import("./adapters/ghRepoHost.ts");
     const { projectConfigBuilder } = await import("./adapters/projectInit.ts");
+    const { JsonBuildStatusStore } = await import("./adapters/buildStatusStore.ts");
+    const plans = new JsonPlanStore();
     const { code, output, stderr } = await createCommand(
-      { id: positionals[1], name: values.name, parent: values.parent ? resolve(values.parent) : undefined, owner: values.owner, dryRun: values["dry-run"] === true, json: values.json === true },
-      { plans: new JsonPlanStore(), files: new FsProjectFiles(), git: new GitCli(), host: new GhRepoHost(), catalog: new ProjectRegistry(), config: projectConfigBuilder },
+      { id: positionals[1], name: values.name, parent: values.parent ? resolve(values.parent) : undefined, owner: values.owner, dryRun: values["dry-run"] === true, json: values.json === true, runPhases: values["run-phases"] === true },
+      {
+        plans,
+        files: new FsProjectFiles(),
+        git: new GitCli(),
+        host: new GhRepoHost(),
+        catalog: new ProjectRegistry(),
+        config: projectConfigBuilder,
+        build: new JsonBuildStatusStore(),
+        // The same use case and wiring as `factory phases run --project <name>`, on the project just created.
+        runPhases: async ({ planId, dir }) => {
+          const { runPhases } = await import("./application/phaseRunner.ts");
+          const { JsonPhaseStateStore } = await import("./adapters/phaseStateStore.ts");
+          const { GhMerger } = await import("./adapters/ghMerger.ts");
+          const { PipelinePhaseRunner } = await import("./adapters/pipelinePhaseRunner.ts");
+          const { JsonlAudit } = await import("./adapters/jsonlAudit.ts");
+          const projectConfig = join(dir, ".factory", "project.json");
+          const config = await loadConfig(projectConfig);
+          const record = await plans.load(planId);
+          if (!record) throw new Error(`Plan "${planId}" not found.`);
+          const runsDir = runsDirFor(projectConfig);
+          return runPhases({ record }, { repoPath: config.target.repoPath, store: new JsonPhaseStateStore(), tasks: new PipelinePhaseRunner(config, { runsDir }), merger: new GhMerger(), audit: new JsonlAudit(runsDir) });
+        },
+      },
     );
     if (output) (stderr ? console.error : console.log)(output);
     return code;
@@ -374,6 +401,7 @@ async function main(): Promise<number> {
       plans: new JsonPlanStore(),
       registry,
       phaseStore: new JsonPhaseStateStore(),
+      build: new (await import("./adapters/buildStatusStore.ts")).JsonBuildStatusStore(),
       planner: async ({ dryRun }) =>
         dryRun
           ? new (await import("./adapters/offlinePlanner.ts")).OfflinePlanner()

@@ -1,9 +1,14 @@
+import { stat } from "node:fs/promises";
+import { isAbsolute } from "node:path";
+import { isBuildActive, recordBuild } from "../application/buildStatus.ts";
+import { OWNER_RULE } from "../application/createProject.ts";
 import type { PhaseRunResult } from "../application/phaseRunner.ts";
 import { resolvePhase } from "../application/phaseRunner.ts";
 import { approvePlan, loadPlan, revisePlan, startPlan, type PlanDeps } from "../application/planSession.ts";
-import type { AuditLog, PhaseStateStore, PlanStore, Planner } from "../application/ports.ts";
+import type { AuditLog, BuildStatus, BuildStatusStore, PhaseStateStore, PlanStore, Planner } from "../application/ports.ts";
 import type { HumanDecision, PhaseRunState } from "../domain/phases.ts";
 import type { PlanRecord, Platform } from "../domain/plan.ts";
+import { validateProjectName } from "../domain/scaffold.ts";
 import type { ProjectEntry, ProjectRegistry } from "../adapters/projectRegistry.ts";
 
 export interface PlanSummary {
@@ -17,7 +22,8 @@ export interface PlanSummary {
 /** What the panel can do. The server validates every input with zod before calling it; implementations throw on a refusal. */
 export interface PanelActions {
   listPlans(): Promise<PlanSummary[]>;
-  getPlan(id: string): Promise<PlanRecord>;
+  /** The plan with its build progress (`null` when no build was started). */
+  getPlan(id: string): Promise<PlanRecord & { build?: BuildStatus | null }>;
   newIdea(input: { text: string; platform: Platform; dryRun: boolean }): Promise<PlanRecord>;
   revisePlan(input: { id: string; text: string; dryRun: boolean }): Promise<PlanRecord>;
   approvePlan(input: { id: string; version?: number }): Promise<PlanRecord>;
@@ -26,12 +32,15 @@ export interface PanelActions {
   requestChange(input: { project: string; text: string }): Promise<{ started: true }>;
   phaseStatus(project: string): Promise<PhaseRunState | null>;
   resolvePhase(input: { project: string; phaseId: string; decision: HumanDecision }): Promise<PhaseRunResult>;
+  /** Starts `factory create <id> ... --run-phases` in the background for an approved plan and returns at once. */
+  buildApp(input: { id: string; name: string; parent: string; owner: string }): Promise<{ started: true }>;
 }
 
 export interface LocalActionsDeps {
   plans: PlanStore;
   registry: ProjectRegistry;
   phaseStore: PhaseStateStore;
+  build: BuildStatusStore;
   /** The offline planner when `dryRun`, the Claude one otherwise. */
   planner(opts: { dryRun: boolean }): Planner | Promise<Planner>;
   auditFor(project: ProjectEntry): AuditLog;
@@ -51,7 +60,7 @@ export function localActions(deps: LocalActionsDeps): PanelActions {
   return {
     listPlans: async () =>
       (await deps.plans.list()).map((r) => ({ id: r.id, platform: r.platform, status: r.status, versions: r.versions.length, approvedVersion: r.approvedVersion ?? null })),
-    getPlan: (id) => loadPlan(deps.plans, id),
+    getPlan: async (id) => ({ ...(await loadPlan(deps.plans, id)), build: (await deps.build.load(id)) ?? null }),
     newIdea: async ({ text, platform, dryRun }) => startPlan({ idea: text, platform }, await planDeps(dryRun)),
     revisePlan: async ({ id, text, dryRun }) => revisePlan({ id, feedback: text }, await planDeps(dryRun)),
     approvePlan: ({ id, version }) => approvePlan({ id, version }, { store: deps.plans }),
@@ -66,6 +75,24 @@ export function localActions(deps: LocalActionsDeps): PanelActions {
     resolvePhase: async ({ project: name, phaseId, decision }) => {
       const entry = await project(name);
       return resolvePhase(entry.repoPath, phaseId, decision, { store: deps.phaseStore, audit: deps.auditFor(entry) });
+    },
+    buildApp: async ({ id, name, parent, owner }) => {
+      const record = await loadPlan(deps.plans, id);
+      if (record.status !== "approved") throw new Error(`Plan ${id} is not approved yet; approve it before creating the app.`);
+      if (isBuildActive(await deps.build.load(id))) throw new Error(`A build for plan ${id} is already running.`);
+      validateProjectName(name);
+      if (!OWNER_RULE.test(owner)) throw new Error(`Invalid GitHub owner "${owner}".`);
+      if (!isAbsolute(parent)) throw new Error("The parent folder must be an absolute path.");
+      if (!(await stat(parent).then((s) => s.isDirectory(), () => false))) throw new Error(`The parent folder ${parent} must be an existing folder.`);
+      await recordBuild(deps.build, id, { status: "starting", project: name });
+      try {
+        deps.spawnFactory(["create", id, "--name", name, "--parent", parent, "--owner", owner, "--run-phases"]);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        await recordBuild(deps.build, id, { status: "failed", error: message });
+        throw new Error(message);
+      }
+      return { started: true };
     },
   };
 }

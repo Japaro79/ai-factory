@@ -40,7 +40,7 @@ async function note(deps: CreateDeps, planId: string, step: string, outcome: "ok
 }
 
 /** GitHub user and organization names: letters, digits and single dashes, at most 39 characters. */
-const OWNER_RULE = /^[A-Za-z0-9](?:-?[A-Za-z0-9]){0,38}$/;
+export const OWNER_RULE = /^[A-Za-z0-9](?:-?[A-Za-z0-9]){0,38}$/;
 
 /** The owner is required so project.json never points at a repository that does not exist. */
 function validateOwner(owner: string | undefined): string {

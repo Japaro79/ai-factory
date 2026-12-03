@@ -90,7 +90,7 @@ factory check-config --project <name>                         print the resolved
 factory deliver --project <name> [--json]                     tests, smoke, README, then (only when green) the installable builds
 factory dashboard [--port 4747]                               live runs plus the panel: ideas, plans, projects, phases (see "Dashboard and panel")
 factory plan new|revise|approve|show|list                      plan an app in text until you approve it (see "Plan an app")
-factory create <plan id> --name <name> --parent <dir> --owner <o> [--dry-run]   create the app from an approved plan (see "Create the app from an approved plan")
+factory create <plan id> --name <name> --parent <dir> --owner <o> [--run-phases] [--dry-run]   create the app from an approved plan, and with --run-phases build its phases (see "Create the app from an approved plan")
 factory mcp                                                   serve the lessons and the session memory over MCP (stdio)
 factory memory export [--project <p>] [--file <f>]            notes and lessons as JSON lines, to stdout or a new file
 factory memory import --file <f>                              add an export's notes and lessons, skipping those already stored
@@ -121,7 +121,7 @@ call, so you can try the whole flow for free.
 ## Create the app from an approved plan
 
 ```
-factory create <plan id> --name <name> --parent <dir> --owner <github owner> [--dry-run] [--json]
+factory create <plan id> --name <name> --parent <dir> --owner <github owner> [--run-phases] [--dry-run] [--json]
 ```
 
 Only an approved plan can be built. `--parent` is required (the factory never guesses where your projects live) and
@@ -142,6 +142,21 @@ no AI call, it:
 
 If the repository step fails, the local project stays and the error says so. Tests never reach GitHub: they run in
 temporary folders with a stub `gh`.
+
+**`--run-phases`** goes on to build the phases of the new project in the same process, exactly like
+`factory phases run --project <name>` (see "Build the phases"), once the project is created and registered. It is
+refused, writing nothing, together with `--dry-run` (a dry run has no repository to open pull requests on). A stack
+without a template is not registered, so after creating it the command fails with a clear message instead. The
+progress is recorded in `~/.ai-factory/plans/<plan id>/build.json`: `status` (`starting`, `creating`,
+`building-phases`, `done`, `failed` or `waiting-human`), `project`, `dir`, `repoUrl`, `error`, `startedAt` and
+`updatedAt`. It exits 1 when a phase waits for a human or anything fails.
+
+The dashboard uses it: once a plan is approved, its view shows a "Crear la app" form (name, parent folder and GitHub
+owner; the last parent and owner are remembered in the browser) and a "Crear y construir" button. It calls
+`POST /api/plans/<id>/build`, which refuses a plan that is not approved or one already building, and starts
+`factory create ... --run-phases` in the background. The plan view then shows the current step, the folder and
+repository, each phase with its status and PR, and any error, and links to the live runs. While any panel action runs
+(plan, revise, approve, build) its message shows a spinner and the elapsed seconds.
 
 ## Build the phases
 

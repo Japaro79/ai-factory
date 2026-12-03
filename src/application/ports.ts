@@ -192,3 +192,22 @@ export interface FileProbe {
   /** The file's text, or undefined when it does not exist. */
   read(path: string): Promise<string | undefined>;
 }
+
+export type BuildStep = "starting" | "creating" | "building-phases" | "done" | "failed" | "waiting-human";
+
+/** Where an app build (create the project, then build its phases) stands; one record per plan. */
+export interface BuildStatus {
+  status: BuildStep;
+  project?: string;
+  dir?: string;
+  repoUrl?: string;
+  error?: string;
+  startedAt: string;
+  updatedAt: string;
+}
+
+/** The build progress of a plan, kept next to the plan so the panel can show it while another process builds. */
+export interface BuildStatusStore {
+  load(planId: string): Promise<BuildStatus | undefined>;
+  save(planId: string, status: BuildStatus): Promise<void>;
+}

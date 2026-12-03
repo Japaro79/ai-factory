@@ -15,7 +15,9 @@ import { projectConfigBuilder } from "../../src/adapters/projectInit.ts";
 import { ProjectRegistry } from "../../src/adapters/projectRegistry.ts";
 import { approvePlan, startPlan } from "../../src/application/planSession.ts";
 import type { Planner } from "../../src/application/ports.ts";
-import { createCommand, type CreateArgs } from "../../src/commands/create.ts";
+import { JsonBuildStatusStore } from "../../src/adapters/buildStatusStore.ts";
+import type { PhaseRunResult } from "../../src/application/phaseRunner.ts";
+import { createCommand, type CreateArgs, type CreateCommandDeps } from "../../src/commands/create.ts";
 import { loadConfig } from "../../src/config.ts";
 
 let dir: string;
@@ -62,11 +64,12 @@ async function approvedPlan(platform: "pc" | "mobile" = "pc", planner: Planner =
   await approvePlan({ id: record.id }, { store: store() });
   return record.id;
 }
-const run = (args: Partial<CreateArgs>) =>
+const run = (args: Partial<CreateArgs>, extra: Partial<CreateCommandDeps> = {}) =>
   createCommand(
-    { name: "acme-shop", parent: parent(), owner: "acme", dryRun: false, json: false, ...args },
-    { plans: store(), files: new FsProjectFiles(), git: new GitCli(), host: new GhRepoHost(), catalog: new ProjectRegistry(registryFile()), config: projectConfigBuilder },
+    { name: "acme-shop", parent: parent(), owner: "acme", dryRun: false, json: false, runPhases: false, ...args },
+    { plans: store(), files: new FsProjectFiles(), git: new GitCli(), host: new GhRepoHost(), catalog: new ProjectRegistry(registryFile()), config: projectConfigBuilder, ...extra },
   );
+const builds = () => new JsonBuildStatusStore(join(dir, "plans"));
 const ghCalls = async () =>
   (await readFile(process.env.FAKE_GH_LOG!, "utf8").catch(() => ""))
     .trim()
@@ -161,6 +164,106 @@ describe("factory create (real adapters, temp dirs, stub gh)", () => {
   });
 });
 
+describe("factory create --run-phases", () => {
+  const phaseResult = (status: PhaseRunResult["status"]): PhaseRunResult => ({
+    status,
+    state: {
+      planId: "x",
+      planVersion: 1,
+      phases: [
+        { id: "p1", title: "One", status: "merged", prUrl: "https://github.com/acme/acme-shop/pull/1", updatedAt: "t" },
+        { id: "p2", title: "Two", status: status === "done" ? "merged" : "waiting-human", reason: "high risk", updatedAt: "t" },
+      ],
+    },
+  });
+
+  it("creates the project, then runs its phases in the same process and records every step in build.json", async () => {
+    const id = await approvedPlan();
+    const seen: unknown[] = [];
+    const r = await run({ id, runPhases: true }, {
+      build: builds(),
+      runPhases: async (info) => {
+        seen.push(info, (await builds().load(id))?.status);
+        return phaseResult("done");
+      },
+    });
+    const proj = join(parent(), "acme-shop");
+    expect([r.code, r.stderr]).toEqual([0, false]);
+    expect(seen).toEqual([{ planId: id, name: "acme-shop", dir: proj }, "building-phases"]);
+    expect(r.output).toContain(`Created ${proj}`);
+    expect(r.output).toContain("Private repository: https://github.com/acme/stub-repo");
+    expect(r.output).toContain("p1  merged  https://github.com/acme/acme-shop/pull/1");
+    expect(r.output).toContain("All phases are done.");
+    expect(await builds().load(id)).toMatchObject({ status: "done", project: "acme-shop", dir: proj, repoUrl: "https://github.com/acme/stub-repo" });
+    expect((await builds().load(id))?.error).toBeUndefined();
+    expect((await new ProjectRegistry(registryFile()).list()).map((p) => p.name)).toEqual(["acme-shop"]);
+  });
+
+  it("stops with exit 1 and a waiting-human record when a phase needs a human", async () => {
+    const id = await approvedPlan();
+    const r = await run({ id, runPhases: true }, { build: builds(), runPhases: async () => phaseResult("waiting-human") });
+    expect([r.code, r.stderr]).toEqual([1, false]);
+    expect(r.output).toContain("p2  waiting-human");
+    expect(r.output).toContain("factory phases resolve --project acme-shop --phase p2");
+    expect(await builds().load(id)).toMatchObject({ status: "waiting-human", project: "acme-shop" });
+  });
+
+  it("records a failed phase run with its error and exits 1", async () => {
+    const id = await approvedPlan();
+    const r = await run({ id, runPhases: true }, { build: builds(), runPhases: async () => Promise.reject(new Error("agents are not signed in")) });
+    expect([r.code, r.stderr, r.output.includes("agents are not signed in")]).toEqual([1, true, true]);
+    expect(await builds().load(id)).toMatchObject({ status: "failed", error: "agents are not signed in", project: "acme-shop" });
+  });
+
+  it("refuses --dry-run with --run-phases before writing anything", async () => {
+    const id = await approvedPlan();
+    let called = false;
+    const r = await run({ id, runPhases: true, dryRun: true }, { build: builds(), runPhases: async () => ((called = true), phaseResult("done")) });
+    expect([r.code, r.stderr]).toEqual([1, true]);
+    expect(r.output).toContain("--run-phases cannot be used with --dry-run");
+    expect(called).toBe(false);
+    expect(existsSync(parent())).toBe(false);
+    expect(await builds().load(id)).toBeUndefined();
+    expect(await new ProjectRegistry(registryFile()).list()).toEqual([]);
+  });
+
+  it("records a failed creation (a draft plan) and never runs phases", async () => {
+    const draft = await startPlan({ idea: "a draft", platform: "pc" }, { planner: new OfflinePlanner(), store: store() });
+    let called = false;
+    const r = await run({ id: draft.id, runPhases: true }, { build: builds(), runPhases: async () => ((called = true), phaseResult("done")) });
+    expect([r.code, r.stderr, r.output.includes("is not approved yet")]).toEqual([1, true, true]);
+    expect(called).toBe(false);
+    expect(await builds().load(draft.id)).toMatchObject({ status: "failed", error: expect.stringContaining("is not approved yet") });
+  });
+
+  it("fails clearly after creation when the stack has no template, without running phases", async () => {
+    const odd: Planner = {
+      propose: async (i) => ({ output: { ...(await new OfflinePlanner().propose(i)).output, stack: { name: "Go + Fyne", reason: "Native." } }, costUsd: 0, model: "stub" }),
+      revise: async () => {
+        throw new Error("unused");
+      },
+    };
+    const id = await approvedPlan("pc", odd);
+    let called = false;
+    const r = await run({ id, runPhases: true, name: "acme-go" }, { build: builds(), runPhases: async () => ((called = true), phaseResult("done")) });
+    expect([r.code, r.stderr]).toEqual([1, true]);
+    expect(r.output).toContain("is not registered");
+    expect(r.output).toContain("cannot build its phases");
+    expect(called).toBe(false);
+    expect(existsSync(join(parent(), "acme-go"))).toBe(true);
+    expect(await builds().load(id)).toMatchObject({ status: "failed", dir: join(parent(), "acme-go"), error: expect.stringContaining("is not registered") });
+  });
+
+  it("without --run-phases creates exactly as before: no build.json and no phases", async () => {
+    const id = await approvedPlan();
+    let called = false;
+    const r = await run({ id, dryRun: true }, { build: builds(), runPhases: async () => ((called = true), phaseResult("done")) });
+    expect(r.code).toBe(0);
+    expect(called).toBe(false);
+    expect(await builds().load(id)).toBeUndefined();
+  });
+});
+
 describe("factory create (real CLI, offline)", () => {
   const TSX_CLI = createRequire(import.meta.url).resolve("tsx/cli");
   const CLI = fileURLToPath(new URL("../../src/cli.ts", import.meta.url));
@@ -183,5 +286,10 @@ describe("factory create (real CLI, offline)", () => {
     // Existing behavior: the new --parent option is rejected by commands that do not honor it.
     expect(cli(["plan", "list", "--parent", "x"]).stderr.trim()).toBe("plan does not support --parent");
     expect(cli(["plan", "list"]).stdout).toContain(id);
+    // --run-phases is honored by create only, and refused with --dry-run before anything is written.
+    const both = cli(["create", id, "--name", "acme-both", "--parent", parent(), "--owner", "acme", "--dry-run", "--run-phases"]);
+    expect([both.status, both.stderr.trim()]).toEqual([1, expect.stringContaining("--run-phases cannot be used with --dry-run")]);
+    expect(existsSync(join(parent(), "acme-both"))).toBe(false);
+    expect(cli(["plan", "list", "--run-phases"]).stderr.trim()).toBe("plan does not support --run-phases");
   });
 });

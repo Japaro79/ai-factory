@@ -41,4 +41,38 @@ describe("panel page", () => {
     expect(panel).not.toMatch(/https?:\/\//);
     expect(html.slice(html.indexOf('<script id="panel-script">'))).not.toMatch(/src="https?:/);
   });
+
+  it("shows a spinner and the elapsed seconds while an action runs, still counting under reduced motion", () => {
+    const script = /<script id="panel-script">([\s\S]*?)<\/script>/.exec(html)?.[1] ?? "";
+    const busy = /async function busy\([\s\S]*?\r?\n  \}\r?\n/.exec(script)?.[0] ?? "";
+    expect(busy).toContain('el("span", "", "spin")');
+    expect(busy).toContain("Math.floor((Date.now() - started) / 1000)");
+    expect(busy).toContain("setInterval(draw, 1000)");
+    expect(busy.match(/clearInterval\(timer\)/g)?.length).toBeGreaterThanOrEqual(3); // success, error and finally
+    expect(busy).toContain("button.disabled = false");
+    for (const working of ["Planificando…", "Revisando…", "Aprobando…", "Creando la app…"]) expect(script).toContain(`"${working}"`);
+    expect(html).toMatch(/\.spin \{[^}]*animation: spin/);
+    expect(html).toMatch(/@media \(prefers-reduced-motion: reduce\) \{ \.spin \{ animation: none;/);
+  });
+
+  it("offers the build form only for an approved plan, remembers parent and owner, and polls the build", () => {
+    const script = /<script id="panel-script">([\s\S]*?)<\/script>/.exec(html)?.[1] ?? "";
+    for (const id of ["build-view", "build-name", "build-parent", "build-owner", "build-go", "build-msg", "build-progress"]) expect(html).toContain(`id="${id}"`);
+    expect(html).toContain("Crear y construir");
+    expect(html).toMatch(/id="build-view" hidden/);
+    expect(script).toContain('$("build-view").hidden = !approved');
+    expect(script).toContain('"/build"');
+    expect(script).toContain("{ name: $(\"build-name\").value.trim(), parent, owner }");
+    expect(script).toContain('localStorage.setItem(key, value)');
+    expect(script).toContain('"factory.build.parent"');
+    expect(script).toContain('"factory.build.owner"');
+    expect(script).toContain("setInterval(() => { if (buildActive()) refreshBuild(); }, 3000)");
+    expect(script).toContain('"/api/projects/" + encodeURIComponent(plan.build.project) + "/phases"');
+    expect(script).toContain("#phases-view");
+  });
+
+  it("keeps the panel script valid JavaScript", () => {
+    const script = /<script id="panel-script">([\s\S]*?)<\/script>/.exec(html)?.[1] ?? "";
+    expect(() => new Function(script)).not.toThrow();
+  });
 });

@@ -231,6 +231,15 @@
   .proj b { font-weight: 500; } .proj small { color: var(--muted); margin-left: 8px; }
   .phase { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; padding: 8px 0; border-top: 1px solid var(--hair); }
   .phase .st { font-family: var(--mono); font-size: 12px; } .phase .st.waiting-human { color: var(--warn); } .phase .st.merged { color: var(--ok); }
+  .panel input[type="text"] { font: inherit; color: var(--ink); background: var(--well); border: 1px solid var(--hair-2); border-radius: 12px; padding: 8px 12px; min-width: 0; flex: 1 1 180px; }
+  .spin { display: inline-block; width: 11px; height: 11px; margin-right: 7px; vertical-align: -1px; border: 2px solid var(--hair-2); border-top-color: var(--amber); border-radius: 50%; animation: spin .8s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  /* No spinning under reduced motion (the global rule above also stops it); the elapsed seconds still count. */
+  @media (prefers-reduced-motion: reduce) { .spin { animation: none; border-top-color: var(--amber); } }
+  .build { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--hair); }
+  .build .step { font-weight: 500; color: var(--ink); } .build .step.failed { color: var(--bad); } .build .step.done { color: var(--ok); } .build .step.waiting-human { color: var(--warn); }
+  .build .err { color: var(--bad); font-size: 12px; margin: 6px 0; overflow-wrap: anywhere; }
+  .build .links { display: flex; flex-wrap: wrap; gap: 14px; margin-top: 8px; font-size: 12px; }
   @media (max-width: 1100px) { .panel .shell { grid-column: span 12; } }
 </style>
 </head>
@@ -275,6 +284,18 @@
       </div>
     </div>
     <div class="msg" id="plan-msg" role="status"></div>
+    <div class="build" id="build-view" hidden>
+      <h3>Crear la app</h3>
+      <p>Crea la carpeta y el repositorio privado y construye las fases, una por una. Puedes seguir el avance aquí.</p>
+      <div class="row">
+        <input type="text" id="build-name" maxlength="60" placeholder="nombre (minúsculas, dígitos y guiones)" aria-label="Nombre de la app" autocomplete="off">
+        <input type="text" id="build-parent" maxlength="1024" placeholder="carpeta donde crearla (ruta absoluta)" aria-label="Carpeta donde crear la app" autocomplete="off">
+        <input type="text" id="build-owner" maxlength="39" placeholder="propietario en GitHub" aria-label="Propietario en GitHub" autocomplete="off">
+      </div>
+      <div class="row"><button class="primary" id="build-go" type="button">Crear y construir</button></div>
+      <div class="msg" id="build-msg" role="status"></div>
+      <div id="build-progress" aria-live="polite"></div>
+    </div>
   </div></div>
   <div class="shell wide" id="projects-view"><div class="core">
     <div class="sect"><h2>Proyectos</h2><small>envía una petición de cambio en texto; arranca la fábrica en segundo plano</small></div>
@@ -570,9 +591,14 @@ setInterval(poll, 2000);
     if (!res.ok) throw new Error(json.error || "Error " + res.status);
     return json;
   }
+  // While `fn` runs the message shows a spinner and the elapsed seconds ("Planificando… 42 s"), redrawn every second.
   async function busy(button, msgId, working, fn) {
-    button.disabled = true; say(msgId, working);
-    try { await fn(); say(msgId, ""); } catch (e) { say(msgId, e.message, true); } finally { button.disabled = false; }
+    button.disabled = true;
+    const started = Date.now(), box = $(msgId);
+    const draw = () => { box.className = "msg"; box.replaceChildren(el("span", "", "spin"), document.createTextNode(working + " " + Math.floor((Date.now() - started) / 1000) + " s")); };
+    draw();
+    const timer = setInterval(draw, 1000);
+    try { await fn(); clearInterval(timer); say(msgId, ""); } catch (e) { clearInterval(timer); say(msgId, e.message, true); } finally { clearInterval(timer); button.disabled = false; }
   }
   const list = (items) => { const ul = el("ul"); for (const i of items) ul.append(el("li", i)); return ul; };
 
@@ -585,6 +611,7 @@ setInterval(poll, 2000);
     const approved = plan.status === "approved";
     $("plan-head").textContent = plan.id + " · " + (approved ? "aprobado v" + plan.approvedVersion : "borrador") + " · viendo v" + shown;
     $("revise-go").disabled = approved; $("approve-go").disabled = approved; $("revise-text").disabled = approved;
+    drawBuild();
     const versions = el("div", undefined, "row");
     for (const v of plan.versions) {
       const b = el("button", "v" + v.version, v.version === shown ? "on" : ""); b.type = "button";
@@ -598,6 +625,68 @@ setInterval(poll, 2000);
       list(p.data.map((d) => d.name + " (" + d.fields.join(", ") + ")")), el("h3", "Fases"),
       list(p.phases.map((f) => f.id + " · " + f.title + (f.goal ? ": " + f.goal : ""))), el("h3", "Riesgos"), list(p.risks));
   }
+  /* Build the app: form, remembered folder and owner, and the progress the create command records. */
+  const STEPS = {
+    starting: "Arrancando la creación…", creating: "Creando la carpeta, el andamiaje y el repositorio privado…", "building-phases": "Construyendo las fases (una por una)…",
+    done: "Listo: la app está creada y sus fases terminadas", failed: "Falló", "waiting-human": "Parado: una fase espera una decisión tuya",
+  };
+  const ACTIVE = ["starting", "creating", "building-phases"];
+  const remember = (key, value) => { try { value ? localStorage.setItem(key, value) : localStorage.removeItem(key); } catch {} };
+  const recall = (key) => { try { return localStorage.getItem(key) || ""; } catch { return ""; } };
+  const slug = (text) => String(text || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").split("-").slice(0, 3).join("-").slice(0, 40) || "mi-app";
+  let formFor = null, buildPhases = null;
+  const buildActive = () => !!plan?.build && ACTIVE.includes(plan.build.status);
+  function drawBuild() {
+    const approved = plan?.status === "approved";
+    $("build-view").hidden = !approved;
+    if (!approved) { formFor = null; return; }
+    if (formFor !== plan.id) {
+      formFor = plan.id; buildPhases = null;
+      $("build-name").value = plan.build?.project || slug(plan.idea);
+      $("build-parent").value = recall("factory.build.parent"); $("build-owner").value = recall("factory.build.owner");
+    }
+    $("build-go").disabled = buildActive();
+    const box = $("build-progress"); box.replaceChildren();
+    const b = plan.build;
+    if (!b) return;
+    box.append(el("p", STEPS[b.status] || b.status, "step " + b.status));
+    if (b.dir) box.append(el("p", "Carpeta: " + b.dir));
+    if (b.repoUrl) { const a = el("a", b.repoUrl); if (/^https?:\/\//.test(b.repoUrl)) { a.href = b.repoUrl; a.target = "_blank"; a.rel = "noopener"; } const p = el("p", "Repositorio: "); p.append(a); box.append(p); }
+    if (b.error) box.append(el("p", b.error, "err"));
+    for (const ph of buildPhases?.phases ?? []) {
+      const row = el("div", undefined, "phase");
+      row.append(el("b", ph.id), el("span", ph.title), el("span", ph.status, "st " + ph.status));
+      if (ph.reason) row.append(el("span", ph.reason));
+      if (ph.prUrl) { const a = el("a", ph.prUrl); if (/^https?:\/\//.test(ph.prUrl)) { a.href = ph.prUrl; a.target = "_blank"; a.rel = "noopener"; } row.append(a); }
+      box.append(row);
+    }
+    const links = el("div", undefined, "links");
+    for (const [text, href] of [["Ver las ejecuciones en vivo", "#view"], ["Ver las fases del proyecto", "#phases-view"]]) { const a = el("a", text); a.href = href; links.append(a); }
+    box.append(links);
+  }
+  // Re-reads the plan's build record (and its phases once the project exists) without touching the version being viewed.
+  async function refreshBuild() {
+    if (!plan) return;
+    const id = plan.id;
+    try {
+      const fresh = await api("GET", "/api/plans/" + encodeURIComponent(id));
+      if (plan?.id !== id) return;
+      plan.build = fresh.build ?? null;
+      buildPhases = null;
+      if (plan.build?.project && plan.build.status !== "starting" && plan.build.status !== "creating") {
+        try { buildPhases = (await api("GET", "/api/projects/" + encodeURIComponent(plan.build.project) + "/phases")).state; } catch {}
+      }
+      drawBuild();
+    } catch {}
+  }
+  $("build-go").addEventListener("click", (ev) => busy(ev.target, "build-msg", "Creando la app…", async () => {
+    const parent = $("build-parent").value.trim(), owner = $("build-owner").value.trim();
+    await api("POST", "/api/plans/" + encodeURIComponent(plan.id) + "/build", { name: $("build-name").value.trim(), parent, owner });
+    remember("factory.build.parent", parent); remember("factory.build.owner", owner);
+    await refreshBuild();
+  }));
+  setInterval(() => { if (buildActive()) refreshBuild(); }, 3000);
+
   function open(record) { plan = record; shown = record.versions[record.versions.length - 1].version; drawPlan(); loadPlans(); }
   async function loadPlans() {
     try {

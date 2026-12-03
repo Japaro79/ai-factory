@@ -71,6 +71,12 @@ const ROUTES: Route[] = [
   { method: "POST", pattern: /^\/api\/ideas$/, schema: z.strictObject({ text, platform: z.enum(PLATFORMS), dryRun }), run: (a, _p, b) => a.newIdea(b) },
   { method: "POST", pattern: /^\/api\/plans\/([^/]+)\/revise$/, schema: z.strictObject({ text, dryRun }), run: (a, [id], b) => a.revisePlan({ id: id!, ...b }) },
   { method: "POST", pattern: /^\/api\/plans\/([^/]+)\/approve$/, schema: z.strictObject({ version: z.number().int().min(1).optional() }), run: (a, [id], b) => a.approvePlan({ id: id!, version: b.version }) },
+  {
+    method: "POST",
+    pattern: /^\/api\/plans\/([^/]+)\/build$/,
+    schema: z.strictObject({ name: z.string().trim().min(1).max(64), parent: z.string().trim().min(1).max(1024), owner: z.string().trim().min(1).max(39) }),
+    run: (a, [id], b) => a.buildApp({ id: id!, name: b.name, parent: b.parent, owner: b.owner }),
+  },
   { method: "GET", pattern: /^\/api\/projects$/, run: (a) => a.listProjects() },
   { method: "POST", pattern: /^\/api\/projects\/([^/]+)\/requests$/, schema: z.strictObject({ text }), run: (a, [project], b) => a.requestChange({ project: project!, text: b.text }) },
   { method: "GET", pattern: /^\/api\/projects\/([^/]+)\/phases$/, run: async (a, [project]) => ({ state: await a.phaseStatus(project!) }) },
