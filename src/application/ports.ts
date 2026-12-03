@@ -41,6 +41,8 @@ export interface WorkspaceManager {
   commitAll(ws: Workspace, message: string): Promise<boolean>;
   diff(ws: Workspace): Promise<{ summary: DiffSummary; patch: string }>;
   push(ws: Workspace): Promise<void>;
+  /** The commit at the workspace head. */
+  headCommit(ws: Workspace): Promise<string>;
 }
 
 export interface CheckResult {
@@ -125,7 +127,8 @@ export interface PlanStore {
 
 /** Merges a pull request. Called only after the code policy (`mergeDecision`) allowed it. */
 export interface Merger {
-  merge(prUrl: string): Promise<void>;
+  /** Merges only if the PR head is still `headSha`, the commit that was reviewed; a later push makes it fail. */
+  merge(prUrl: string, headSha: string): Promise<void>;
 }
 
 /** Persists where the phase run is, per project repo. */

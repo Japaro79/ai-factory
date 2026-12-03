@@ -4,17 +4,15 @@ import { runProcess, type ProcessRunner } from "./commandRunner.ts";
 const TIMEOUT_MS = 120_000;
 
 /**
- * Merges a pull request through the `gh` CLI. The head commit is read first and passed to `--match-head-commit`, so
- * a commit pushed after the review makes the merge fail instead of landing unreviewed code.
+ * Merges a pull request through the `gh` CLI at the reviewed commit: `--match-head-commit` makes GitHub refuse the
+ * merge when the PR head moved after the review, instead of landing unreviewed code.
  */
 export class GhMerger implements Merger {
   constructor(private readonly run: ProcessRunner = runProcess) {}
 
-  async merge(prUrl: string): Promise<void> {
-    const view = await this.gh(["pr", "view", prUrl, "--json", "headRefOid"]);
-    const sha = (JSON.parse(view) as { headRefOid?: unknown }).headRefOid;
-    if (typeof sha !== "string" || !/^[0-9a-f]{7,64}$/i.test(sha)) throw new Error(`gh did not return the head commit of ${prUrl}`);
-    await this.gh(["pr", "merge", prUrl, "--merge", "--match-head-commit", sha]);
+  async merge(prUrl: string, headSha: string): Promise<void> {
+    if (!/^[0-9a-f]{7,64}$/i.test(headSha)) throw new Error(`${JSON.stringify(headSha)} is not a commit sha, refusing to merge ${prUrl}`);
+    await this.gh(["pr", "merge", prUrl, "--merge", "--match-head-commit", headSha]);
   }
 
   private async gh(args: string[]): Promise<string> {

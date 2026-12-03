@@ -116,9 +116,11 @@ describe("GitWorktrees (real git, local remote)", () => {
     ]);
     expect(patch).toContain("+two");
 
+    const head = await wt.headCommit(ws);
+    expect(head).toBe((await execOk("git", ["-C", ws.path, "rev-parse", "HEAD"])).trim());
     await wt.push(ws);
     const remoteBranches = await execOk("git", ["-C", repo, "ls-remote", "--heads", "origin"]);
-    expect(remoteBranches).toContain("refs/heads/factory/issue-1");
+    expect(remoteBranches).toContain(`${head}	refs/heads/factory/issue-1`);
 
     await expect(wt.writeFile(ws, "../escape.txt", "x")).rejects.toThrow(/outside the worktree/);
 

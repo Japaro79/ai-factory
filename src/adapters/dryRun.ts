@@ -68,6 +68,9 @@ export class NoPushWorkspaces implements WorkspaceManager {
   commitAll(ws: Workspace, m: string) {
     return this.inner.commitAll(ws, m);
   }
+  headCommit(ws: Workspace) {
+    return this.inner.headCommit(ws);
+  }
   diff(ws: Workspace) {
     return this.inner.diff(ws);
   }

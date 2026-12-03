@@ -19,6 +19,7 @@ const record = (status: "draft" | "approved"): PlanRecord => {
 const opened = (n: number, level: "low" | "high"): TaskOutcome => ({
   status: "pr-opened",
   prUrl: `https://github.com/acme/shop/pull/${n}`,
+  headSha: "abc1234",
   approved: true,
   risk: { level, reasons: level === "high" ? ["touches auth"] : [] },
   rounds: 1,

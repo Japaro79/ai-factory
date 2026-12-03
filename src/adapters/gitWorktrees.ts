@@ -89,6 +89,10 @@ export class GitWorktrees implements WorkspaceManager {
   async push(ws: Workspace): Promise<void> {
     await execOk("git", ["-C", ws.path, "push", "-u", "origin", ws.branch]);
   }
+
+  async headCommit(ws: Workspace): Promise<string> {
+    return (await execOk("git", ["-C", ws.path, "rev-parse", "HEAD"])).trim();
+  }
 }
 
 const STATUS: Record<string, FileStatus> = { A: "added", M: "modified", D: "deleted", R: "renamed" };

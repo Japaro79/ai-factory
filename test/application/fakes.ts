@@ -69,6 +69,9 @@ export class FakeWorkspaces implements WorkspaceManager {
   async push() {
     this.pushed = true;
   }
+  async headCommit() {
+    return "abc1234def";
+  }
 }
 
 export class ScriptedChecks implements CheckRunner {

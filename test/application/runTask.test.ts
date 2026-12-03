@@ -51,6 +51,7 @@ describe("runTask", () => {
     expect(outcome).toEqual({
       status: "pr-opened",
       prUrl: "https://github.com/o/r/pull/1",
+      headSha: "abc1234def",
       approved: true,
       risk: { level: "low", reasons: [] },
       rounds: 1,

@@ -109,6 +109,8 @@ export type TaskOutcome =
   | {
       status: "pr-opened";
       prUrl: string;
+      /** The commit the checks and reviewers saw, pushed as the PR head; an auto-merge lands exactly this commit. */
+      headSha: string;
       approved: boolean;
       risk: RiskAssessment;
       rounds: number;
