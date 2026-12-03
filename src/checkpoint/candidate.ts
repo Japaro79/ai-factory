@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { copyFile, mkdtemp, rm } from "node:fs/promises";
+import { copyFile, mkdtemp, rm, stat, utimes } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -35,6 +35,22 @@ export interface FreezeOptions {
 }
 
 /**
+ * Copies the index keeping its mtime. Git trusts an entry's cached stat only when the file is older than the index, so
+ * a copy with a fresh mtime would hide a same-size edit made in the index's own timestamp tick (a "racy" entry) and
+ * freeze stale content. Some platforms keep the mtime on copy and others do not, so it is set explicitly; the Date
+ * rounds it down to the millisecond, which only makes git re-check more entries, never fewer. No index: start empty.
+ */
+async function copyIndex(source: string, target: string): Promise<void> {
+  const copied = await copyFile(source, target).then(
+    () => true,
+    () => false,
+  );
+  if (!copied) return;
+  const { atime, mtime } = await stat(source);
+  await utimes(target, atime, mtime);
+}
+
+/**
  * Freezes the working tree (tracked and untracked files, .gitignore respected) into a tree object through a throwaway
  * index, so the user's real index and files are never touched.
  */
@@ -43,10 +59,36 @@ async function workingTree(root: string): Promise<string> {
   const index = join(dir, "index");
   try {
     const gitDir = (await git(root, ["rev-parse", "--absolute-git-dir"])).trim();
-    await copyFile(join(gitDir, "index"), index).catch(() => undefined);
+    await copyIndex(join(gitDir, "index"), index);
     const env = { GIT_INDEX_FILE: index };
     await git(root, ["add", "-A", "--", "."], env);
     return (await git(root, ["write-tree"], env)).trim();
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
+/** The root of the git repository that holds `cwd`; a clear error when there is none. */
+export async function repoRoot(cwd: string): Promise<string> {
+  try {
+    return (await git(cwd, ["rev-parse", "--show-toplevel"])).trim();
+  } catch {
+    throw new Error(`gate: ${cwd} is not inside a git repository.`);
+  }
+}
+
+async function hasCommits(root: string): Promise<boolean> {
+  return git(root, ["rev-parse", "--verify", "--quiet", "HEAD"]).then(
+    () => true,
+    () => false,
+  );
+}
+
+/** The empty tree, in the repository's own hash format: the base of a repository's first commit. */
+async function emptyTree(root: string): Promise<string> {
+  const dir = await mkdtemp(join(tmpdir(), "factory-check-empty-"));
+  try {
+    return (await git(root, ["write-tree"], { GIT_INDEX_FILE: join(dir, "index") })).trim();
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
@@ -118,8 +160,7 @@ export async function diffTrees(root: string, from: string, to: string): Promise
 export async function freezeCandidate(cwd: string, options: FreezeOptions = {}): Promise<Candidate> {
   if (options.committedOnly && !options.baseRef) throw new Error("--committed-only needs --base-ref <ref>: the commits after that ref are the change.");
   const root = (await git(cwd, ["rev-parse", "--show-toplevel"])).trim();
-  const baseRef = options.baseRef ?? "HEAD";
-  const baseTree = (await git(root, ["rev-parse", `${baseRef}^{tree}`])).trim();
+  const baseTree = options.baseRef || (await hasCommits(root)) ? (await git(root, ["rev-parse", `${options.baseRef ?? "HEAD"}^{tree}`])).trim() : await emptyTree(root);
   // write-tree only stores tree objects; it never changes the index or the files.
   const candidateTree = options.committedOnly
     ? (await git(root, ["rev-parse", "HEAD^{tree}"])).trim()

@@ -2,7 +2,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { loadConfig, providerOf } from "../src/config.ts";
+import { loadConfig, providerOf, resolveDelivery } from "../src/config.ts";
 
 let dir: string;
 let example: Record<string, any>;
@@ -49,17 +49,33 @@ describe("the AI provider per role", () => {
     await expect(load((raw) => delete raw.reviewers.ux.model)).rejects.toThrow();
   });
 
-  for (const role of ["builder", "specWriter"] as const) {
-    it(`refuses codex on the ${role} with a message naming the fix`, async () => {
-      const error = await load((raw) => {
-        raw[role] = { ...raw[role], provider: "codex" };
-      }).catch((e: unknown) => e);
-      expect(error).toBeInstanceOf(Error);
-      expect((error as Error).message).toBe(
-        `codex is supported for reviewers and the lesson writer only (issue #26); set provider to "claude" for ${role}`,
-      );
+  it("accepts codex on the spec writer, with the opt-in", async () => {
+    const config = await load((raw) => {
+      raw.specWriter = { provider: "codex", allowUnconfinedReads: true };
     });
-  }
+    expect(config.specWriter).toMatchObject({ provider: "codex", allowUnconfinedReads: true });
+  });
+
+  it("refuses codex on the builder with a message naming the fix", async () => {
+    const error = await load((raw) => {
+      raw.builder = { ...raw.builder, provider: "codex" };
+    }).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toBe(
+      'codex is supported for the spec writer, reviewers and the lesson writer only; set provider to "claude" for builder',
+    );
+  });
+
+  it("refuses maxTurns and a missing opt-in on a codex spec writer, naming the role", async () => {
+    const turns = await load((raw) => {
+      raw.specWriter = { provider: "codex", maxTurns: 30, allowUnconfinedReads: true };
+    }).catch((e: unknown) => e);
+    expect((turns as Error).message).toBe("codex has no maxTurns setting; remove maxTurns from specWriter");
+    const optIn = await load((raw) => {
+      raw.specWriter = { provider: "codex" };
+    }).catch((e: unknown) => e);
+    expect((optIn as Error).message).toContain('set "allowUnconfinedReads": true on specWriter');
+  });
 
   it("refuses maxTurns on a codex role, which has no turn limit, naming the role", async () => {
     const reviewer = await load((raw) => {
@@ -108,5 +124,39 @@ describe("the AI provider per role", () => {
       const error = await load(set).catch((e: unknown) => e);
       expect((error as Error).message).toBe(`allowUnconfinedReads is supported on codex roles only; remove it from ${role}`);
     }
+  });
+});
+
+describe("delivery config", () => {
+  it("loads a config without delivery exactly as before", async () => {
+    const config = await load(() => {});
+    expect("delivery" in config).toBe(false);
+    expect(resolveDelivery(config)).toEqual({ platforms: [], readme: { path: "README.md" }, builds: {} });
+  });
+
+  it("fills the defaults of a delivery section", async () => {
+    const config = await load((raw) => {
+      raw.delivery = { smoke: { command: "node app.js" } };
+    });
+    expect(resolveDelivery(config)).toMatchObject({ platforms: [], smoke: { command: "node app.js", timeoutSeconds: 60 }, readme: { path: "README.md" } });
+  });
+
+  it("defaults flutter builds and lets an explicit build win", async () => {
+    const config = await load((raw) => {
+      raw.target.stack = "flutter";
+      raw.delivery = { platforms: ["android", "windows"], builds: { android: { command: "custom", artifacts: ["a.apk"] } } };
+    });
+    const d = resolveDelivery(config);
+    expect(d.builds.android).toEqual({ command: "custom", artifacts: ["a.apk"] });
+    expect(d.builds.windows?.command).toBe("flutter build windows --release");
+  });
+
+  it("gives node projects no default builds and rejects an unknown platform", async () => {
+    const config = await load((raw) => {
+      raw.target.stack = "node";
+      raw.delivery = { platforms: ["web"] };
+    });
+    expect(resolveDelivery(config).builds).toEqual({});
+    await expect(load((raw) => (raw.delivery = { platforms: ["amiga"] }))).rejects.toThrow();
   });
 });

@@ -32,7 +32,7 @@ const READ_ONLY_TOOLS = ["Read", "Glob", "Grep"];
 const EDIT_TOOLS = ["Read", "Edit", "Write", "Glob", "Grep"];
 const ALWAYS_DENIED = ["WebFetch", "WebSearch", "Task", "Agent", "NotebookEdit"];
 
-const specSchema = z.object({
+export const specSchema = z.object({
   title: z.string().min(1),
   markdown: z.string().min(1),
   acceptanceCriteria: z.array(z.string()).min(1),
