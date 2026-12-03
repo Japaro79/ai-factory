@@ -90,6 +90,7 @@ factory check-config --project <name>                         print the resolved
 factory deliver --project <name> [--json]                     tests, smoke, README, then (only when green) the installable builds
 factory dashboard [--port 4747]                               live dashboard over every registered project
 factory plan new|revise|approve|show|list                      plan an app in text until you approve it (see "Plan an app")
+factory create <plan id> --name <name> --parent <dir> --owner <o> [--dry-run]   create the app from an approved plan (see "Create the app from an approved plan")
 factory mcp                                                   serve the lessons and the session memory over MCP (stdio)
 factory memory export [--project <p>] [--file <f>]            notes and lessons as JSON lines, to stdout or a new file
 factory memory import --file <f>                              add an export's notes and lessons, skipping those already stored
@@ -116,6 +117,31 @@ Plans live in `~/.ai-factory/plans/<id>/`: `plan.json` (the whole record) and `v
 per version, never overwritten). An approved plan cannot be revised. The planner is an AI with no tools (`--model`,
 default `claude-opus-5-5`; `--effort`, default `high`); `--dry-run` plans offline from a fixed template, with no AI
 call, so you can try the whole flow for free.
+
+## Create the app from an approved plan
+
+```
+factory create <plan id> --name <name> --parent <dir> --owner <github owner> [--dry-run] [--json]
+```
+
+Only an approved plan can be built. `--parent` is required (the factory never guesses where your projects live) and
+`--name` is the folder and repository name: lowercase letters, digits and dashes. It refuses, writing nothing, when the
+plan is not approved, the name is invalid or `<parent>/<name>` exists and is not empty. Then, deterministically and with
+no AI call, it:
+
+1. writes the scaffold for the plan's stack (TypeScript/Node, Expo/React Native or Electron; any other stack gets only
+   a README and a `.gitignore`, because the factory never invents commands it cannot back);
+2. writes the docs: `README.md` (with run and test sections), every plan version in `docs/plan/v<N>.md`, one spec per
+   phase in `docs/specs/phase-<id>.md`, and `.factory/app.json` (plan id, approved version, platform, stack);
+3. writes `.factory/project.json` (the same config `factory init` builds), runs `git init -b main`, makes one commit
+   (`chore: scaffold <name> from approved plan v<N>`) and registers the project (a stack without a template has no
+   `project.json` and is not registered);
+4. unless `--dry-run`, creates a **private** GitHub repository with `gh repo create <owner/>name --private --source <dir> --push`
+   (needs `gh` on your PATH, signed in). `--owner` is required, so `project.json` names the real `owner/<name>`
+   repository. A name already in the project registry is refused before anything is written.
+
+If the repository step fails, the local project stays and the error says so. Tests never reach GitHub: they run in
+temporary folders with a stub `gh`.
 
 ## Global technical memory
 
