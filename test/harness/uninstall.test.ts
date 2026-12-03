@@ -4,7 +4,7 @@ import { dirname, join, relative } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { Backups } from "../../src/harness/backups.ts";
 import { HARNESS_DIR } from "../../src/harness/rules.ts";
-import { setupAgents } from "../../src/harness/setup.ts";
+import { CODEX_CHECK_NOTE as CODEX_NOTE, setupAgents } from "../../src/harness/setup.ts";
 
 let home: string;
 let out: string[];
@@ -263,6 +263,6 @@ describe("setup install and sync next to uninstall (previous behavior kept)", ()
     expect(out[0]).toMatch(/^codex: \d+ file\(s\) changed, backup \S+ \(undo: factory setup restore \S+\)$/);
     out = [];
     expect(await run("sync")).toBe(0);
-    expect(out).toEqual(["codex: up to date"]);
+    expect(out).toEqual(["codex: up to date", CODEX_NOTE]);
   });
 });

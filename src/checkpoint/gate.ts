@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { appendFile, chmod, mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { FACTORY_HOME } from "../adapters/projectRegistry.ts";
-import { freezeCandidate, type Candidate } from "./candidate.ts";
+import { freezeCandidate, repoRoot, type Candidate } from "./candidate.ts";
 import { checkNonce } from "./flow.ts";
 import { changeBlock, escapeClosing } from "./instructions.ts";
 import { gateSchema, jsonSchema, parseResult } from "./schemas.ts";
@@ -101,7 +101,7 @@ const sealKey = (identity: string) => `gate:${identity}`;
 
 /** `factory gate init`: the config (when missing) and a pre-commit hook that keeps any hook already there. */
 export async function initGate(cwd: string, command: string[]): Promise<string[]> {
-  const root = (await freezeCandidate(cwd, { staged: true })).root;
+  const root = await repoRoot(cwd); // works before the first commit too
   const done: string[] = [];
   const configPath = join(root, GATE_CONFIG);
   try {
@@ -157,6 +157,15 @@ export async function reviewGate(cwd: string, options: { globalRules?: string } 
   };
 }
 
+/** A passed result lists no violations and a failed one lists at least one; a contradiction is refused, never guessed. */
+function checkConsistent(status: "passed" | "failed", count: number): void {
+  if ((status === "passed") === (count === 0)) return;
+  const listed = count === 0 ? "no violations" : `${count} violation${count === 1 ? "" : "s"}`;
+  throw new Error(
+    `The gate result says "${status}" but lists ${listed}; a passed result has no violations and a failed one lists at least one. Nothing was stored.`,
+  );
+}
+
 /** `factory gate capture`: validates the check-gate result for the staged change; a passed one is sealed. */
 export async function captureGate(cwd: string, text: string): Promise<GateOutcome> {
   // The freeze is slow, so it runs before the lock; the record is then read again under the lock.
@@ -165,6 +174,7 @@ export async function captureGate(cwd: string, text: string): Promise<GateOutcom
   const first = await store.pendingGate<PendingGate>();
   if (!first) throw new Error(NO_GATE_REVIEW);
   const { nonce, status, violations } = parseResult(gateSchema, text, "gate");
+  checkConsistent(status, violations.length);
   checkNonce(first.nonce, nonce, "factory gate review");
   if (staged.identity !== first.identity) throw new Error(MOVED);
   return store.withLock(async () => {

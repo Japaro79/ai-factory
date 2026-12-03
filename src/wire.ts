@@ -8,7 +8,7 @@ import { JsonlAudit } from "./adapters/jsonlAudit.ts";
 import { JsonlMemory } from "./adapters/memory.ts";
 import { ShellChecks } from "./adapters/shellChecks.ts";
 import { TextTaskSource } from "./adapters/textTaskSource.ts";
-import type { LessonWriter, Memory, Reviewer } from "./application/ports.ts";
+import type { LessonWriter, Memory, Reviewer, SpecWriter } from "./application/ports.ts";
 import type { FactoryDeps, FactorySettings } from "./application/runTask.ts";
 import type { FactoryConfig } from "./config.ts";
 import { REVIEW_LENSES, type ReviewLens, type Task } from "./domain/types.ts";
@@ -36,6 +36,11 @@ export type Wired = { deps: FactoryDeps; settings: FactorySettings };
 function reviewerFor(providers: Providers, lens: ReviewLens, config: FactoryConfig, ctx: AgentContext): Reviewer {
   const settings = config.reviewers[lens];
   return settings.provider === "codex" ? providers.codex.reviewer(lens, settings, ctx) : providers.claude.reviewer(lens, settings, ctx);
+}
+
+function specWriterFor(providers: Providers, config: FactoryConfig, ctx: AgentContext): SpecWriter {
+  const settings = config.specWriter;
+  return settings.provider === "codex" ? providers.codex.specWriter(settings, ctx) : providers.claude.specWriter(settings, ctx);
 }
 
 function lessonWriterFor(providers: Providers, config: FactoryConfig): LessonWriter {
@@ -77,8 +82,8 @@ export function wire(config: FactoryConfig, options: WireOptions, providers: Pro
       publisher: options.dryRun ? new FilePublisher(runsDir) : github,
       workspaces: options.dryRun ? new NoPushWorkspaces(worktrees) : worktrees,
       checks: new ShellChecks(config.checks.commands, config.checks.timeoutMinutes * 60_000),
-      // The config allows only claude on the two writing roles.
-      specWriter: providers.claude.specWriter(config.specWriter, agentCtx),
+      specWriter: specWriterFor(providers, config, agentCtx),
+      // The config allows only claude on the builder.
       builder: providers.claude.builder(config.builder, agentCtx, config.builder.allowedBash, specPath),
       reviewers: REVIEW_LENSES.map((lens) => reviewerFor(providers, lens, config, agentCtx)),
       audit: new JsonlAudit(runsDir),

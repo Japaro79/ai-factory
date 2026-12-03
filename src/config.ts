@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { isAbsolute, resolve } from "node:path";
 import { z } from "zod";
+import { mergeBuilds, PLATFORMS, type DeliveryConfig } from "./domain/delivery.ts";
 
 const effort = z.enum(["low", "medium", "high", "xhigh", "max"]);
 
@@ -10,9 +11,9 @@ export type ProviderName = "claude" | "codex";
 /** The provider a role's settings name. Claude is the default, so a config without any provider behaves as before. */
 export const providerOf = (settings: { provider?: ProviderName }): ProviderName => settings.provider ?? "claude";
 
-/** The spec writer and the builder write files; only Claude runs them for now (issue #26). */
+/** The builder writes files; only Claude runs it. The spec writer, the reviewers and the lesson writer only read. */
 const writerOnlyClaude = (role: string) =>
-  `codex is supported for reviewers and the lesson writer only (issue #26); set provider to "claude" for ${role}`;
+  `codex is supported for the spec writer, reviewers and the lesson writer only; set provider to "claude" for ${role}`;
 
 // Optional, not defaulted: a config written in code (`factory init`) stays valid without naming a provider.
 const claudeSettings = z.object({
@@ -40,6 +41,23 @@ const readOnlyRoleSettings = z.union([claudeSettings, codexSettings]);
 
 const DEFAULT_LESSON_WRITER = { model: "claude-sonnet-5-5", effort: "medium", maxTurns: 4 } as const;
 
+const buildSpec = z.object({ command: z.string().min(1), artifacts: z.array(z.string().min(1)) });
+
+/** Optional: a project without `delivery` behaves exactly as before. */
+const deliverySchema = z.object({
+  platforms: z.array(z.enum(PLATFORMS)).default([]),
+  smoke: z
+    .object({
+      command: z.string().min(1),
+      timeoutSeconds: z.number().positive().default(60),
+      /** Regex; when set the command may keep running: success once its output matches, then it is stopped. */
+      expectOutput: z.string().optional(),
+    })
+    .optional(),
+  readme: z.object({ path: z.string().default("README.md") }).default({ path: "README.md" }),
+  builds: z.partialRecord(z.enum(PLATFORMS), buildSpec).default({}),
+});
+
 export const configSchema = z.object({
   target: z.object({
     /** Local clone of the target repository. Relative paths resolve against the config file. */
@@ -66,7 +84,7 @@ export const configSchema = z.object({
     /** Bash permission rules the builder may use, e.g. "Bash(flutter test:*)". Everything else is denied. */
     allowedBash: z.array(z.string()),
   }),
-  specWriter: claudeSettings,
+  specWriter: readOnlyRoleSettings,
   reviewers: z.object({
     security: readOnlyRoleSettings,
     ux: readOnlyRoleSettings,
@@ -84,6 +102,7 @@ export const configSchema = z.object({
     maxRounds: z.number().int().min(1).max(5).default(3),
     maxCostUsd: z.number().positive().default(15),
   }),
+  delivery: deliverySchema.optional(),
   risk: z.object({
     highRiskPaths: z.array(z.object({ pattern: z.string(), reason: z.string() })),
     maxLowRiskChangedLines: z.number().int().positive(),
@@ -92,6 +111,12 @@ export const configSchema = z.object({
 });
 
 export type FactoryConfig = z.infer<typeof configSchema>;
+
+/** The delivery settings with the stack's default builds filled in; an explicit build for a platform wins. */
+export function resolveDelivery(config: FactoryConfig): DeliveryConfig {
+  const delivery = deliverySchema.parse(config.delivery ?? {});
+  return { ...delivery, builds: mergeBuilds(config.target.stack, delivery.builds) };
+}
 
 export async function loadConfig(path: string): Promise<FactoryConfig> {
   const absolute = resolve(path);
@@ -108,11 +133,11 @@ export async function loadConfig(path: string): Promise<FactoryConfig> {
 }
 
 /**
- * Refuses a non-Claude provider on a writing role with one plain message, before the schema reports less useful
+ * Refuses a non-Claude provider on the builder with one plain message, before the schema reports less useful
  * errors about the same settings (a model it would otherwise require, for example). The schema accepts only claude there.
  */
 function refuseCodexWriters(raw: unknown): void {
-  for (const role of ["builder", "specWriter"] as const) {
+  for (const role of ["builder"] as const) {
     const provider = (raw as Record<string, { provider?: unknown } | undefined> | null)?.[role]?.provider;
     // A plain Error, not ProviderSettingsRefused: `poll` stops here as it always did, instead of skipping the project.
     if (provider === "codex") throw new Error(writerOnlyClaude(role));
@@ -121,8 +146,9 @@ function refuseCodexWriters(raw: unknown): void {
 
 /** Refuses `maxTurns` on a role that runs on codex, which has no such limit, naming the role and the fix. */
 function refuseCodexMaxTurns(raw: unknown): void {
-  const root = raw as { reviewers?: Record<string, unknown>; memory?: { lessonWriter?: unknown } } | null;
+  const root = raw as { specWriter?: unknown; reviewers?: Record<string, unknown>; memory?: { lessonWriter?: unknown } } | null;
   const roles: [string, unknown][] = [
+    ["specWriter", root?.specWriter],
     ...Object.entries(root?.reviewers ?? {}).map(([lens, settings]): [string, unknown] => [`reviewers.${lens}`, settings]),
     ["memory.lessonWriter", root?.memory?.lessonWriter],
   ];

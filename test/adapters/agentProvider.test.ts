@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { precheckProviders, type ProviderCheck, type Providers } from "../../src/adapters/agentProvider.ts";
 import { ClaudeBuilder, ClaudeLessonWriter, ClaudeReviewer, ClaudeSpecWriter, type AgentSettings } from "../../src/adapters/claudeAgents.ts";
-import { CodexLessonWriter, CodexReviewer } from "../../src/adapters/codexAgents.ts";
+import { CodexLessonWriter, CodexReviewer, CodexSpecWriter } from "../../src/adapters/codexAgents.ts";
 import type { Reviewer } from "../../src/application/ports.ts";
 import { loadConfig, type FactoryConfig } from "../../src/config.ts";
 import type { ReviewLens } from "../../src/domain/types.ts";
@@ -75,12 +75,39 @@ describe("the provider precheck", () => {
   });
 });
 
+describe("the spec writer on codex", () => {
+  const onCodex = async () => ({ ...(await base()), specWriter: { provider: "codex" as const, allowUnconfinedReads: true } });
+
+  it("is named by the precheck", async () => {
+    const c = check(false, false);
+    expect(await precheckProviders(await onCodex(), c.check)).toBe(
+      "codex is configured for specWriter but is not on PATH; install it (npm i -g @openai/codex) or remove the setting",
+    );
+  });
+
+  it("is wired to the codex provider while the builder stays on claude", async () => {
+    const providers = fakeProviders();
+    wire(await onCodex(), options, providers);
+    expect(providers.built).toContain("codex specWriter");
+    expect(providers.built).not.toContain("claude specWriter");
+    expect(providers.built).toContain("claude builder");
+    expect(wire(await onCodex(), options).deps.specWriter).toBeInstanceOf(CodexSpecWriter);
+  });
+
+  it("stays on claude when no provider is configured", async () => {
+    const providers = fakeProviders();
+    wire(await base(), options, providers);
+    expect(providers.built).toContain("claude specWriter");
+    expect(providers.built).not.toContain("codex specWriter");
+  });
+});
+
 describe("wiring the providers", () => {
   it("builds exactly the Claude adapters of before when no provider is configured", async () => {
     const config = await base();
     const { deps } = wire(config, options);
     const ctx = { brain: config.target.brain, readRoots: config.target.readOnlyPaths };
-    expect(deps.specWriter).toEqual(new ClaudeSpecWriter(config.specWriter, ctx));
+    expect(deps.specWriter).toEqual(new ClaudeSpecWriter(config.specWriter as AgentSettings, ctx));
     expect(deps.builder).toEqual(new ClaudeBuilder(config.builder, ctx, config.builder.allowedBash, expect.any(Function)));
     const lenses: ReviewLens[] = ["security", "ux", "ui", "code"];
     expect(deps.reviewers).toEqual(lenses.map((lens) => new ClaudeReviewer(lens, config.reviewers[lens] as AgentSettings, ctx)));
@@ -132,6 +159,10 @@ function fakeProviders(): Providers & { built: string[] } {
       reviewer: reviewer("claude"),
       lessonWriter: lessonWriter("claude"),
     },
-    codex: { reviewer: reviewer("codex"), lessonWriter: lessonWriter("codex") },
+    codex: {
+      specWriter: () => (built.push("codex specWriter"), { write: async () => ({ output: {} as never, costUsd: 0, model: "codex" }) }),
+      reviewer: reviewer("codex"),
+      lessonWriter: lessonWriter("codex"),
+    },
   };
 }
