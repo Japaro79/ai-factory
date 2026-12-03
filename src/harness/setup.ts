@@ -162,6 +162,7 @@ export async function setupAgents(run: SetupRun): Promise<number> {
       run.out(`${agent}: ${changed.length} file(s) changed, backup ${backupId} (undo: factory setup restore ${backupId})`);
     }
     keptLines.forEach((line) => run.out(line));
+    if (agent === "codex" && run.action !== "uninstall") run.out(CODEX_CHECK_NOTE);
     if (agent === "claude-code" && (await claudeMemoryStep(run))) failed++;
   }
   if (claudeLeftover && (await claudeMemoryStep(run))) failed++;
@@ -169,7 +170,11 @@ export async function setupAgents(run: SetupRun): Promise<number> {
   return failed ? 1 : 0;
 }
 
-const factoryHomeOf = (run: SetupRun) => run.planOptions?.factoryHome ?? resolve(run.planOptions?.harnessDir ?? HARNESS_DIR, "..");
+/** Codex has no subagent files, so it gets no check-* / check-gate subagents; this tells the user how the review runs instead. */
+export const CODEX_CHECK_NOTE =
+  "codex: no check-*/check-gate subagents (Codex has no subagent files); the Codex session runs each task printed by `factory check review` / `factory gate review` itself, reading only the change file the task names, then hands results back with `factory check capture` / `factory gate capture`.";
+
+const factoryHomeOf =(run: SetupRun) => run.planOptions?.factoryHome ?? resolve(run.planOptions?.harnessDir ?? HARNESS_DIR, "..");
 
 /** Whether our launcher is still there while no agent at all has the harness. */
 async function launcherOnlyLeft(run: SetupRun): Promise<boolean> {
