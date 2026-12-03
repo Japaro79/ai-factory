@@ -103,6 +103,8 @@ export async function runTask(externalId: number, deps: FactoryDeps, settings: F
     let verdicts: ReviewVerdict[] = [];
     let report: BuildReport | undefined;
     let rounds = 0;
+    let checksPassed = false;
+    let missingLenses: ReviewLens[] = [];
     const failures: string[] = [];
 
     for (let round = 1; round <= settings.maxRounds; round++) {
@@ -120,6 +122,8 @@ export async function runTask(externalId: number, deps: FactoryDeps, settings: F
 
       const review = await runReviews(task, spec, patch, ws, reviewers, audit, budget);
       verdicts = review.verdicts;
+      checksPassed = check.passed;
+      missingLenses = review.missing;
 
       decision = decide({ testsPassed: check.passed, testOutput: tail(check.output), verdicts, missingLenses: review.missing });
       await audit.record({ taskId: task.id, step: "approval", outcome: decision.approved ? "ok" : "info", detail: decision });
@@ -151,7 +155,7 @@ export async function runTask(externalId: number, deps: FactoryDeps, settings: F
     // Only costly runs teach something: a first-round approval has nothing worth remembering.
     if (failures.length > 0) budget.spent += await learnLessons(task, spec, failures, deps, settings);
 
-    return { status: "pr-opened", prUrl, approved: decision.approved, risk, rounds, costUsd: budget.spent };
+    return { status: "pr-opened", prUrl, approved: decision.approved, risk, rounds, costUsd: budget.spent, checksPassed, verdicts, missingLenses };
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
     if (task) {

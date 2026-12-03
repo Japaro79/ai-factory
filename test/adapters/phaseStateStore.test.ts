@@ -1,0 +1,54 @@
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { JsonPhaseStateStore, readAppPlanId } from "../../src/adapters/phaseStateStore.ts";
+import type { PhaseRunState } from "../../src/domain/phases.ts";
+
+let repo: string;
+beforeEach(async () => void (repo = await mkdtemp(join(tmpdir(), "factory-phases-"))));
+afterEach(async () => rm(repo, { recursive: true, force: true }));
+
+const state: PhaseRunState = {
+  planId: "p-shop",
+  planVersion: 2,
+  phases: [{ id: "p1", title: "One", status: "waiting-human", prUrl: "https://github.com/acme/shop/pull/1", reason: "high risk", risk: "high", rounds: 2, costUsd: 3.5, updatedAt: "2030-01-01T00:00:00.000Z" }],
+};
+
+describe("JsonPhaseStateStore", () => {
+  it("returns undefined when nothing was saved", async () => {
+    expect(await new JsonPhaseStateStore().load(repo)).toBeUndefined();
+  });
+
+  it("saves to <repo>/.factory/phases.json and loads it back, leaving no temp file", async () => {
+    const store = new JsonPhaseStateStore();
+    await store.save(repo, state);
+    expect(await store.load(repo)).toEqual(state);
+    expect(JSON.parse(await readFile(join(repo, ".factory", "phases.json"), "utf8"))).toEqual(state);
+    expect(await readdir(join(repo, ".factory"))).toEqual(["phases.json"]);
+  });
+
+  it("overwrites the previous state", async () => {
+    const store = new JsonPhaseStateStore();
+    await store.save(repo, state);
+    await store.save(repo, { ...state, planVersion: 3 });
+    expect((await store.load(repo))?.planVersion).toBe(3);
+  });
+
+  it("fails loudly on a malformed file instead of starting over", async () => {
+    await mkdir(join(repo, ".factory"));
+    await writeFile(join(repo, ".factory", "phases.json"), '{"planId": 1}', "utf8");
+    await expect(new JsonPhaseStateStore().load(repo)).rejects.toThrow(/Malformed phases file/);
+  });
+});
+
+describe("readAppPlanId", () => {
+  it("reads planId from .factory/app.json, and is undefined when the file is missing or has none", async () => {
+    expect(await readAppPlanId(repo)).toBeUndefined();
+    await mkdir(join(repo, ".factory"));
+    await writeFile(join(repo, ".factory", "app.json"), JSON.stringify({ planId: "p-shop", planVersion: 1, platform: "pc", stack: "node" }), "utf8");
+    expect(await readAppPlanId(repo)).toBe("p-shop");
+    await writeFile(join(repo, ".factory", "app.json"), "{}", "utf8");
+    expect(await readAppPlanId(repo)).toBeUndefined();
+  });
+});

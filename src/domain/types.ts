@@ -106,5 +106,17 @@ export interface Decision {
 }
 
 export type TaskOutcome =
-  | { status: "pr-opened"; prUrl: string; approved: boolean; risk: RiskAssessment; rounds: number; costUsd: number }
+  | {
+      status: "pr-opened";
+      prUrl: string;
+      approved: boolean;
+      risk: RiskAssessment;
+      rounds: number;
+      costUsd: number;
+      /** Whether the checks passed in the last round; the merge policy never trusts `approved` alone. */
+      checksPassed: boolean;
+      /** The verdicts of the last round, and the lenses that returned none. */
+      verdicts: ReviewVerdict[];
+      missingLenses: ReviewLens[];
+    }
   | { status: "failed"; reason: string; costUsd: number };
