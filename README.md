@@ -12,8 +12,9 @@ request ─► worktree ─► spec ─► build (TDD) ─► checks ─► 4 re
 It works on any repository: it detects the stack (Node, Flutter, Go, Rust, Python) and writes a per-project config
 with the right checks and risk rules. A live local dashboard shows every run of every project.
 
-> **Status.** The issue/text pipeline, the global technical memory and the session memory for agents are working. Next on the roadmap: building
-> new apps from an idea (plan → approve → build by phases). See [Roadmap](#roadmap).
+> **Status.** The issue/text pipeline, the global technical memory and the session memory for agents are working. Building
+> new apps from an idea (plan → approve → create → build by phases → deliver) is built and tested with fakes and dry runs,
+> but has not yet built a real app end to end. See [Roadmap](#roadmap).
 
 ## How it works
 
@@ -448,11 +449,14 @@ A release is a `v<version>` tag, a GitHub release with notes grouped by type, an
 ## Roadmap
 
 1. ~~**Global technical memory**~~: done, see [Global technical memory](#global-technical-memory).
-2. **Planner**: from an app idea (and only "PC, mobile or both") to a plan with stack, screens, data and phases that you iterate and approve.
-3. **Project creation**: scaffold, git, private repo and initial docs from the approved plan.
-4. **Phase runner**: builds every phase, merges a phase itself only when risk is low and all reviewers approve, stops on high risk.
-5. **Factory app**: the dashboard becomes the place to type ideas, iterate plans and request changes.
-6. **Delivery**: the app starts and is tested; when green, installables are built.
+2. ~~**Planner**~~: done, see [Plan an app](#plan-an-app).
+3. ~~**Project creation**~~: done, see [Create the app from an approved plan](#create-the-app-from-an-approved-plan).
+4. ~~**Phase runner**~~: done, see [Build the phases](#build-the-phases).
+5. ~~**Factory app**~~: done, see [Dashboard and panel](#dashboard-and-panel).
+6. ~~**Delivery**~~: done, see [Deliver an app](#deliver-an-app).
+7. **First real app end to end**: from a real idea to a working app with the real planner, a private repo and real
+   phase runs, not only fakes and dry runs.
+8. **npm**: publish `@japaro79/ai-factory` to the registry.
 
 ## Credits
 
