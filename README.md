@@ -87,8 +87,10 @@ factory run --project <name> --text "<request>" [--dry-run]   one plain-text req
 factory run --config <file> --task-file <task.md>             a local markdown task (always a dry run)
 factory poll [--project <name>] [--dry-run]                   open issues labeled "factory"; all projects when none is given
 factory check-config --project <name>                         print the resolved target, checks and limits
+factory deliver --project <name> [--json]                     tests, smoke, README, then (only when green) the installable builds
 factory dashboard [--port 4747]                               live dashboard over every registered project
 factory plan new|revise|approve|show|list                      plan an app in text until you approve it (see "Plan an app")
+factory create <plan id> --name <name> --parent <dir> --owner <o> [--dry-run]   create the app from an approved plan (see "Create the app from an approved plan")
 factory mcp                                                   serve the lessons and the session memory over MCP (stdio)
 factory memory export [--project <p>] [--file <f>]            notes and lessons as JSON lines, to stdout or a new file
 factory memory import --file <f>                              add an export's notes and lessons, skipping those already stored
@@ -115,6 +117,31 @@ Plans live in `~/.ai-factory/plans/<id>/`: `plan.json` (the whole record) and `v
 per version, never overwritten). An approved plan cannot be revised. The planner is an AI with no tools (`--model`,
 default `claude-opus-5-5`; `--effort`, default `high`); `--dry-run` plans offline from a fixed template, with no AI
 call, so you can try the whole flow for free.
+
+## Create the app from an approved plan
+
+```
+factory create <plan id> --name <name> --parent <dir> --owner <github owner> [--dry-run] [--json]
+```
+
+Only an approved plan can be built. `--parent` is required (the factory never guesses where your projects live) and
+`--name` is the folder and repository name: lowercase letters, digits and dashes. It refuses, writing nothing, when the
+plan is not approved, the name is invalid or `<parent>/<name>` exists and is not empty. Then, deterministically and with
+no AI call, it:
+
+1. writes the scaffold for the plan's stack (TypeScript/Node, Expo/React Native or Electron; any other stack gets only
+   a README and a `.gitignore`, because the factory never invents commands it cannot back);
+2. writes the docs: `README.md` (with run and test sections), every plan version in `docs/plan/v<N>.md`, one spec per
+   phase in `docs/specs/phase-<id>.md`, and `.factory/app.json` (plan id, approved version, platform, stack);
+3. writes `.factory/project.json` (the same config `factory init` builds), runs `git init -b main`, makes one commit
+   (`chore: scaffold <name> from approved plan v<N>`) and registers the project (a stack without a template has no
+   `project.json` and is not registered);
+4. unless `--dry-run`, creates a **private** GitHub repository with `gh repo create <owner/>name --private --source <dir> --push`
+   (needs `gh` on your PATH, signed in). `--owner` is required, so `project.json` names the real `owner/<name>`
+   repository. A name already in the project registry is refused before anything is written.
+
+If the repository step fails, the local project stays and the error says so. Tests never reach GitHub: they run in
+temporary folders with a stub `gh`.
 
 ## Global technical memory
 
@@ -265,6 +292,28 @@ The repository holds only the factory. Everything about *your* projects stays on
 | Skill index of a project | `<repo>/.factory/skills.md` |
 | Local usage log | `~/.ai-factory/usage.jsonl` |
 
+## Deliver an app
+
+`factory deliver --project <name> [--json]` is a deterministic delivery step (no AI, no new agent tools). It runs, in order:
+
+1. the project's `checks.commands` (the tests);
+2. the smoke check, `delivery.smoke` (never guessed: with none configured this step fails with `no smoke command configured in delivery.smoke`);
+3. a runnable README: a heading about running, starting, getting started, usage or installing that holds a fenced code block;
+4. only when all three are green, the build of each platform in `delivery.platforms`, checking that every listed artifact exists afterwards.
+
+A platform without a build command is recorded as `skipped: no build command for <platform>`. Every step, its result and the absolute artifact paths go to the project's runs folder as `delivery-<timestamp>.jsonl`, so the dashboard shows it. Exit code 0 only when delivered.
+
+```json
+"delivery": {
+  "platforms": ["android", "windows"],
+  "smoke": { "command": "node app.js", "timeoutSeconds": 60, "expectOutput": "listening on \d+" },
+  "readme": { "path": "README.md" },
+  "builds": { "web": { "command": "npm run build", "artifacts": ["dist/index.html"] } }
+}
+```
+
+`expectOutput` is a regex: the smoke command may keep running, and succeeds once its output matches (then it is stopped). `platforms` accepts `windows`, `android`, `ios`, `linux`, `macos`, `web`. Stack defaults apply when `target.stack` is `flutter` (android: `flutter build apk --release`, windows: `flutter build windows --release`); an explicit build for a platform wins. A project without `delivery` behaves as before.
+
 ## Project config
 
 `factory add` / `init` infer it from the repo; every field can be edited:
@@ -281,7 +330,7 @@ A full example: [examples/project.json](examples/project.json).
 
 ### Choosing the AI per role
 
-Every role runs on Claude unless its settings name another `provider`. The reviewers and the lesson writer can run on
+Every role runs on Claude unless its settings name another `provider`. The spec writer, the reviewers and the lesson writer can run on
 [Codex](https://github.com/openai/codex) instead (`"provider": "codex"`, with an optional `model`; without one, codex
 uses its default for your account). The factory ignores your own `~/.codex/config.toml`, so a model or profile set there
 for interactive use never changes what the factory runs; set a `model` here only if your account can use it:
@@ -293,14 +342,15 @@ for interactive use never changes what the factory runs; set a `model` here only
   "ui": { "model": "claude-sonnet-5-5", "effort": "medium", "maxTurns": 20 },
   "code": { "provider": "codex", "allowUnconfinedReads": true }
 },
-"memory": { "lessonWriter": { "provider": "codex", "allowUnconfinedReads": true } }
+"memory": { "lessonWriter": { "provider": "codex", "allowUnconfinedReads": true } },
+"specWriter": { "provider": "codex", "allowUnconfinedReads": true }
 ```
 
 Why: a reviewer built on the same model as the builder shares its blind spots and tends to miss what the builder
 missed. A reviewer from another model judges the change with different eyes, and its findings come back in the same
 structured format.
 
-- Codex runs the reviewers and the lesson writer only, for now (issue #26). Codex on `specWriter` or `builder` is
+- Codex runs the spec writer, the reviewers and the lesson writer; the builder stays on Claude. Codex on `builder` is
   refused when the config loads.
 - Codex roles run `codex exec` with a read-only sandbox, never through a shell, and get the same prompt and answer
   schema as the Claude ones. A malformed answer is retried once; after that the reviewer counts as failed. So does any

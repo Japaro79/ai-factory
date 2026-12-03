@@ -28,6 +28,8 @@ Usage:
   factory add --repo <path> [--name <name>]   Init the repo if needed and register it as a factory project.
               [--config <path>]               Register with an existing config instead of writing one into the repo.
   factory projects                            List the registered projects.
+  factory deliver --project <name> [--json]   Deliver an app: tests, smoke check and README must all be green before
+                                              the configured installable builds run. Audited; exit 0 only when delivered.
   factory dashboard [--port 4747]             Live local view of the runs of every registered project.
   factory setup install [--agent a,b] [--dry-run]  Install the harness (rules, skills, agents, MCP, hooks, guard) into
                                               Claude Code, Codex, OpenCode and Antigravity, backing up every file.
@@ -57,6 +59,9 @@ Usage:
   factory gate init|review|capture|run         Commit gate: your agent's check-gate subagent checks the staged files
                                               against the repo rules (AGENTS.md) and seals them; the pre-commit hook
                                               only checks the seal (no AI call). Run "factory gate" for its options.
+  factory create <plan id> --name <name> --parent <dir> --owner <github owner> [--dry-run] [--json]
+                                              Create the app from an approved plan: folder, scaffold, git, docs, registry
+                                              and (without --dry-run) a private GitHub repository with the first push.
   factory plan new|revise|approve|show|list   Plan an app in text: describe the idea and the platform (pc, mobile or both);
                                               the factory proposes the stack, features, data and phases, and you refine
                                               the plan until you approve it. Every version is kept. Run "factory plan".
@@ -99,6 +104,8 @@ const OPTIONS = {
   effort: { type: "string" },
   "plan-version": { type: "string" },
   name: { type: "string" },
+  parent: { type: "string" },
+  owner: { type: "string" },
   agent: { type: "string" },
   style: { type: "string" },
   preset: { type: "string" },
@@ -268,6 +275,26 @@ async function main(): Promise<number> {
     return code;
   }
 
+  if (command === "create") {
+    const unsupported = unsupportedOptions(values, ["name", "parent", "owner", "dry-run", "json"]);
+    if (unsupported.length) {
+      console.error(`create does not support ${unsupported.map((name) => `--${name}`).join(", ")}`);
+      return 1;
+    }
+    const { createCommand } = await import("./commands/create.ts");
+    const { JsonPlanStore } = await import("./adapters/planStore.ts");
+    const { FsProjectFiles } = await import("./adapters/projectFiles.ts");
+    const { GitCli } = await import("./adapters/gitRepo.ts");
+    const { GhRepoHost } = await import("./adapters/ghRepoHost.ts");
+    const { projectConfigBuilder } = await import("./adapters/projectInit.ts");
+    const { code, output, stderr } = await createCommand(
+      { id: positionals[1], name: values.name, parent: values.parent ? resolve(values.parent) : undefined, owner: values.owner, dryRun: values["dry-run"] === true, json: values.json === true },
+      { plans: new JsonPlanStore(), files: new FsProjectFiles(), git: new GitCli(), host: new GhRepoHost(), catalog: new ProjectRegistry(), config: projectConfigBuilder },
+    );
+    if (output) (stderr ? console.error : console.log)(output);
+    return code;
+  }
+
   if (command === "usage") {
     const { recordUsage, usageReport } = await import("./harness/usage.ts");
     if (positionals[1] === "record") {
@@ -375,6 +402,14 @@ async function main(): Promise<number> {
   }
 
   // `poll` with no project polls every registered project, one after another, under one lock.
+  if (command === "deliver") {
+    const { deliverCommand } = await import("./commands/deliver.ts");
+    const result = await deliverCommand({ project: values.project, config: values.config, json: values.json === true });
+    process.stdout.write(result.output);
+    process.stderr.write(result.stderr);
+    return result.code;
+  }
+
   if (command === "poll" && !values.project && !values.config) {
     const projects = await registry.list();
     if (!projects.length) {

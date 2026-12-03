@@ -5,9 +5,9 @@ import { z } from "zod";
 import { describe, expect, it } from "vitest";
 import { AgentFailure, type Workspace } from "../../src/application/ports.ts";
 import type { ProcessRunner } from "../../src/adapters/commandRunner.ts";
-import { lessonsSchema, verdictSchema } from "../../src/adapters/claudeAgents.ts";
-import { CodexLessonWriter, CodexReviewer, codexExecArgs } from "../../src/adapters/codexAgents.ts";
-import { SYSTEM_LESSON_WRITER, SYSTEM_REVIEWER } from "../../src/adapters/prompts.ts";
+import { lessonsSchema, specSchema, verdictSchema } from "../../src/adapters/claudeAgents.ts";
+import { CodexLessonWriter, CodexReviewer, CodexSpecWriter, codexExecArgs } from "../../src/adapters/codexAgents.ts";
+import { SYSTEM_LESSON_WRITER, SYSTEM_REVIEWER, SYSTEM_SPEC_WRITER, specWriterPrompt } from "../../src/adapters/prompts.ts";
 import type { Spec, Task } from "../../src/domain/types.ts";
 
 const task: Task = { id: "issue-7", source: "github-issue", externalId: 7, title: "Add a logout button", body: "Users cannot log out.", url: "" };
@@ -236,6 +236,37 @@ describe("codex without the unconfined-reads opt-in", () => {
       expect((error as AgentFailure).message).toMatch(/allowUnconfinedReads/);
       expect((error as AgentFailure).costUsd).toBe(0);
     }
+    expect(codex.calls).toHaveLength(0);
+  });
+});
+
+describe("CodexSpecWriter", () => {
+  it("returns the validated spec from codex run read-only in the worktree, with the spec prompt on stdin", async () => {
+    const codex = fakeCodex([JSON.stringify(spec)]);
+    const r = await new CodexSpecWriter(OPT, ctx, codex.run).write(task, ws, []);
+    expect(r.output).toEqual(spec);
+    expect(r.costUsd).toBe(0);
+    const [call] = codex.calls;
+    expect(call!.args[call!.args.indexOf("-C") + 1]).toBe(ws.path);
+    expect(call!.args[call!.args.indexOf("--sandbox") + 1]).toBe("read-only");
+    expect(call!.schema).toEqual(z.toJSONSchema(specSchema, { target: "draft-7" }));
+    expect(call!.input).toBe(`${SYSTEM_SPEC_WRITER.trim()}
+
+${specWriterPrompt(task, ctx.brain, [])}`);
+  });
+
+  it("asks once more after an invalid answer, then fails after two", async () => {
+    const retried = fakeCodex(["{}", JSON.stringify(spec)]);
+    expect((await new CodexSpecWriter(OPT, ctx, retried.run).write(task, ws)).output).toEqual(spec);
+    expect(retried.calls).toHaveLength(2);
+    const bad = fakeCodex(["{}"]);
+    await expect(new CodexSpecWriter(OPT, ctx, bad.run).write(task, ws)).rejects.toThrow(AgentFailure);
+    expect(bad.calls).toHaveLength(2);
+  });
+
+  it("refuses to start without the unconfined-reads opt-in", async () => {
+    const codex = fakeCodex([JSON.stringify(spec)]);
+    await expect(new CodexSpecWriter({}, ctx, codex.run).write(task, ws)).rejects.toThrow(AgentFailure);
     expect(codex.calls).toHaveLength(0);
   });
 });

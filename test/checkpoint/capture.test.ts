@@ -317,6 +317,14 @@ describe("capture guards", () => {
     expect(r.body).toMatchObject({ outcome: "approved" });
   });
 
+  it("refuses a missing --file with a clear message, storing nothing", async () => {
+    await review("proof");
+    const r = await run({ action: "capture", lens: "proof", file: join(home, "missing.json") });
+    expect(r.code).toBe(1);
+    expect(r.output).toContain(`The result file ${join(home, "missing.json")} does not exist; nothing was stored.`);
+    expect(r.output).not.toMatch(/ENOENT/);
+  });
+
   it("keeps a finding the challenger's result leaves out as a blocker", async () => {
     await review("security");
     await run({ action: "capture", lens: "security" }, lensResult([finding({ evidence: "inferential" }), finding({ location: "run.ts:1", evidence: "inferential" })]));
