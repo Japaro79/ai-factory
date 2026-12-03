@@ -164,7 +164,10 @@ describe("factory create (real adapters, temp dirs, stub gh)", () => {
 describe("factory create (real CLI, offline)", () => {
   const TSX_CLI = createRequire(import.meta.url).resolve("tsx/cli");
   const CLI = fileURLToPath(new URL("../../src/cli.ts", import.meta.url));
-  const cli = (args: string[]) => spawnSync(process.execPath, [TSX_CLI, CLI, ...args], { env: process.env, encoding: "utf8" });
+  // Node 22 prints an ExperimentalWarning for node:sqlite on stderr; the assertions check our own stderr only.
+  // Built per call: beforeEach points HOME and PATH at the temp folder and the stub gh.
+  const env = () => ({ ...process.env, NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ""} --disable-warning=ExperimentalWarning`.trim() });
+  const cli = (args: string[]) => spawnSync(process.execPath, [TSX_CLI, CLI, ...args], { env: env(), encoding: "utf8" });
 
   it("creates from the CLI with --dry-run, rejects options it does not honor, and leaves sibling commands alone", { timeout: 180_000 }, () => {
     const created = cli(["plan", "new", "--platform", "pc", "--text", "a notes app", "--dry-run"]);
