@@ -138,3 +138,54 @@ export interface PhaseStateStore {
 export interface PhaseTaskRunner {
   run(phase: { id: string; title: string; goal: string; tasks: string[] }): Promise<TaskOutcome>;
 }
+
+/** The new project's folder on disk. Paths given to `write` are relative to `dir` and never leave it. */
+export interface ProjectFiles {
+  exists(dir: string): Promise<boolean>;
+  /** True only for an existing folder with nothing in it. */
+  isEmptyDir(dir: string): Promise<boolean>;
+  write(dir: string, relativePath: string, content: string): Promise<void>;
+}
+
+export interface GitRepo {
+  init(dir: string, branch: string): Promise<void>;
+  /** Stages everything and makes one commit. */
+  commitAll(dir: string, message: string): Promise<void>;
+}
+
+/** Creates the PRIVATE remote repository for a local folder and pushes its first commit, in one call. */
+export interface RepoHost {
+  createPrivate(input: { owner?: string; name: string; dir: string }): Promise<{ url: string }>;
+}
+
+/** The project registry (`ProjectRegistry` satisfies it). */
+export interface ProjectCatalog {
+  add(input: { name: string; repoPath: string; configPath: string }): Promise<unknown>;
+  /** The registered project with this name, if any. */
+  find(name: string): Promise<{ repoPath: string } | undefined>;
+}
+
+/** Renders the project's `.factory/project.json` from the files already written in `dir`. */
+export interface ProjectConfigBuilder {
+  render(dir: string, githubRepo: string): string;
+}
+
+export interface CommandExecution {
+  /** Null when the process was stopped (timeout, or after `expectOutput` matched). */
+  code: number | null;
+  output: string;
+  timedOut: boolean;
+  /** Set only when `expectOutput` was given: whether the output matched before the process ended or timed out. */
+  matched?: boolean;
+}
+
+/** Runs one shell command to completion, or until its output matches, stopping the whole process tree after that. */
+export interface CommandExecutor {
+  run(command: string, cwd: string, opts: { timeoutMs: number; expectOutput?: RegExp }): Promise<CommandExecution>;
+}
+
+export interface FileProbe {
+  exists(path: string): Promise<boolean>;
+  /** The file's text, or undefined when it does not exist. */
+  read(path: string): Promise<string | undefined>;
+}

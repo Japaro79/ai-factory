@@ -97,7 +97,9 @@ describe("factory plan (real CLI, offline)", () => {
   const CLI = fileURLToPath(new URL("../../src/cli.ts", import.meta.url));
   const cli = (args: string[]) => {
     const home = join(dir, "home");
-    const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, USERPROFILE: home, APPDATA: join(home, "AppData"), XDG_CONFIG_HOME: join(home, ".config"), XDG_DATA_HOME: join(home, ".local") };
+    const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, USERPROFILE: home, APPDATA: join(home, "AppData"), XDG_CONFIG_HOME: join(home, ".config"), XDG_DATA_HOME: join(home, ".local"),
+      // Node 22 prints an ExperimentalWarning for node:sqlite on stderr; the assertions check our own stderr only.
+      NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ""} --disable-warning=ExperimentalWarning`.trim() };
     return spawnSync(process.execPath, [TSX_CLI, CLI, ...args], { env, encoding: "utf8" });
   };
 

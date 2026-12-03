@@ -90,7 +90,7 @@ describe("factory poll over several projects", () => {
     }, 90_000);
   }
 
-  for (const role of ["builder", "specWriter"]) {
+  for (const role of ["builder"]) {
     it(`stops the whole poll at a project with codex on ${role} and runs no later project`, async () => {
       const empty = join(home, "empty-path");
       await mkdir(empty);
@@ -104,7 +104,7 @@ describe("factory poll over several projects", () => {
       });
       expect(r.stdout).toContain("— alpha");
       expect(r.stdout).not.toContain("— beta");
-      expect(r.stderr).toContain(`codex is supported for reviewers and the lesson writer only (issue #26); set provider to "claude" for ${role}`);
+      expect(r.stderr).toContain(`codex is supported for the spec writer, reviewers and the lesson writer only; set provider to "claude" for ${role}`);
       expect(r.stderr).not.toContain("is not on PATH");
       expect(r.status).not.toBe(0);
     }, 90_000);

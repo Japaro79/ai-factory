@@ -3,6 +3,7 @@ import { homedir, tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { Backups } from "../../src/harness/backups.ts";
+import { CODEX_CHECK_NOTE } from "../../src/harness/setup.ts";
 import { agentActions, bindActions, loadAgents, loadHealth, loadSettings, previewAgentAction, runAgentAction, type TuiEnv } from "../../src/tui/state.ts";
 
 let root: string;
@@ -68,7 +69,11 @@ describe("tui state", () => {
     const preview = await previewAgentAction(env, "codex", "install");
     expect(preview.code).toBe(0);
     expect(preview.lines.length).toBeGreaterThan(0);
-    for (const line of preview.lines) expect(line).toEqual({ text: expect.stringMatching(/^codex: would (write|delete) /), error: false });
+    // Besides the would-write lines, Codex previews carry exactly one note: it gets no check-* subagents (#85).
+    expect(preview.lines.filter((l) => l.text === CODEX_CHECK_NOTE)).toEqual([{ text: CODEX_CHECK_NOTE, error: false }]);
+    for (const line of preview.lines.filter((l) => l.text !== CODEX_CHECK_NOTE)) {
+      expect(line).toEqual({ text: expect.stringMatching(/^codex: would (write|delete) /), error: false });
+    }
     expect(await tree()).toEqual([]);
     expect(await tree(join(root, "backups"))).toEqual([]);
   });
