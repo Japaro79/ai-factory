@@ -55,6 +55,16 @@ describe("panel page", () => {
     expect(html).toMatch(/@media \(prefers-reduced-motion: reduce\) \{ \.spin \{ animation: none;/);
   });
 
+  it("keeps Aprobar and Revisar disabled after the plan is approved, even once the action that approved it ends", () => {
+    // busy() re-enables its button when the request ends; the plan locks must be applied again after that.
+    const script = /<script id="panel-script">([\s\S]*?)<\/script>/.exec(html)?.[1] ?? "";
+    const busy = /async function busy\([\s\S]*?\r?\n  \}\r?\n/.exec(script)?.[0] ?? "";
+    expect(busy).toMatch(/finally \{[^}]*button\.disabled = false;[^}]*syncLocks\(\);/);
+    const locks = /function syncLocks\(\) \{[\s\S]*?\r?\n  \}\r?\n/.exec(script)?.[0] ?? "";
+    for (const id of ["revise-go", "approve-go", "revise-text"]) expect(locks).toContain(`$("${id}").disabled = approved`);
+    expect(script).toMatch(/function drawPlan\(\) \{[\s\S]*?syncLocks\(\);/);
+  });
+
   it("offers the build form only for an approved plan, remembers parent and owner, and polls the build", () => {
     const script = /<script id="panel-script">([\s\S]*?)<\/script>/.exec(html)?.[1] ?? "";
     for (const id of ["build-view", "build-name", "build-parent", "build-owner", "build-go", "build-msg", "build-progress"]) expect(html).toContain(`id="${id}"`);

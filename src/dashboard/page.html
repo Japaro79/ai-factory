@@ -598,19 +598,24 @@ setInterval(poll, 2000);
     const draw = () => { box.className = "msg"; box.replaceChildren(el("span", "", "spin"), document.createTextNode(working + " " + Math.floor((Date.now() - started) / 1000) + " s")); };
     draw();
     const timer = setInterval(draw, 1000);
-    try { await fn(); clearInterval(timer); say(msgId, ""); } catch (e) { clearInterval(timer); say(msgId, e.message, true); } finally { clearInterval(timer); button.disabled = false; }
+    try { await fn(); clearInterval(timer); say(msgId, ""); } catch (e) { clearInterval(timer); say(msgId, e.message, true); } finally { clearInterval(timer); button.disabled = false; syncLocks(); }
   }
   const list = (items) => { const ul = el("ul"); for (const i of items) ul.append(el("li", i)); return ul; };
 
   /* Plans */
   let plan = null, shown = 1;
+  /** An approved plan cannot be revised or approved again; applied again after busy() re-enables a button. */
+  function syncLocks() {
+    const approved = !!plan && plan.status === "approved";
+    $("revise-go").disabled = approved; $("approve-go").disabled = approved; $("revise-text").disabled = approved;
+  }
   function drawPlan() {
     const body = $("plan-body"); body.replaceChildren();
     $("plan-actions").hidden = !plan;
     if (!plan) { $("plan-head").textContent = "sin plan abierto"; return; }
     const approved = plan.status === "approved";
     $("plan-head").textContent = plan.id + " · " + (approved ? "aprobado v" + plan.approvedVersion : "borrador") + " · viendo v" + shown;
-    $("revise-go").disabled = approved; $("approve-go").disabled = approved; $("revise-text").disabled = approved;
+    syncLocks();
     drawBuild();
     const versions = el("div", undefined, "row");
     for (const v of plan.versions) {
