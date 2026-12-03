@@ -16,6 +16,7 @@ import { ProjectRegistry } from "../../src/adapters/projectRegistry.ts";
 import { approvePlan, startPlan } from "../../src/application/planSession.ts";
 import type { Planner } from "../../src/application/ports.ts";
 import { createCommand, type CreateArgs } from "../../src/commands/create.ts";
+import { approve } from "../../src/domain/plan.ts";
 import { loadConfig } from "../../src/config.ts";
 
 let dir: string;
@@ -153,7 +154,10 @@ describe("factory create (real adapters, temp dirs, stub gh)", () => {
         throw new Error("unused");
       },
     };
-    const id = await approvedPlan("pc", odd);
+    // Approval now refuses a stack with no template (#110); a plan approved before that is stored as approved directly.
+    const draft = await startPlan({ idea: "a shop for acme", platform: "pc" }, { planner: odd, store: store() });
+    await store().save(approve(draft));
+    const id = draft.id;
     const r = await run({ id, dryRun: true, name: "acme-go", json: true });
     expect(JSON.parse(r.output)).toMatchObject({ registered: false });
     expect((await readdir(join(parent(), "acme-go"))).sort()).toEqual([".factory", ".git", ".gitignore", "README.md", "docs"]);

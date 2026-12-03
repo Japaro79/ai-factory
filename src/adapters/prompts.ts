@@ -1,4 +1,5 @@
 import type { Lesson, ReviewLens, Spec, Task } from "../domain/types.ts";
+import { BUILDABLE_STACKS } from "../domain/scaffold.ts";
 import { fenceLessons } from "./lessonText.ts";
 
 /*
@@ -173,7 +174,17 @@ You never invent requirements the idea does not imply, and you keep the plan sma
 
 const fenced = (tag: string, text: string) => [`<${tag}>`, text.replace(new RegExp(`</?${tag}>`, "gi"), ""), `</${tag}>`];
 
+/** The stacks the factory can build; the planner must pick one so an approved plan can always be created (#110). */
+const STACK_CHOICE = [
+  "The factory can only create and build apps in these stacks:",
+  ...BUILDABLE_STACKS.map((s) => `- ${s.name}: ${s.use}`),
+  "stack.name must be exactly one of the names above: pick the one that fits the idea and the platform best. If the idea",
+  "would fit another technology better, still pick one of these, and say in risks what that choice costs.",
+].join("\n");
+
 const PLAN_OUTPUT = [
+  STACK_CHOICE,
+  "",
   "Return only the plan, in the output schema:",
   "- summary: what the app does, in two or three sentences.",
   "- platform: exactly the requested platform.",
