@@ -169,3 +169,23 @@ export interface ProjectCatalog {
 export interface ProjectConfigBuilder {
   render(dir: string, githubRepo: string): string;
 }
+
+export interface CommandExecution {
+  /** Null when the process was stopped (timeout, or after `expectOutput` matched). */
+  code: number | null;
+  output: string;
+  timedOut: boolean;
+  /** Set only when `expectOutput` was given: whether the output matched before the process ended or timed out. */
+  matched?: boolean;
+}
+
+/** Runs one shell command to completion, or until its output matches, stopping the whole process tree after that. */
+export interface CommandExecutor {
+  run(command: string, cwd: string, opts: { timeoutMs: number; expectOutput?: RegExp }): Promise<CommandExecution>;
+}
+
+export interface FileProbe {
+  exists(path: string): Promise<boolean>;
+  /** The file's text, or undefined when it does not exist. */
+  read(path: string): Promise<string | undefined>;
+}

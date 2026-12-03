@@ -2,7 +2,7 @@ import type { Builder, LessonWriter, Reviewer, SpecWriter } from "../application
 import type { FactoryConfig } from "../config.ts";
 import { REVIEW_LENSES, type ReviewLens, type Task } from "../domain/types.ts";
 import { ClaudeBuilder, ClaudeLessonWriter, ClaudeReviewer, ClaudeSpecWriter, type AgentContext, type AgentSettings } from "./claudeAgents.ts";
-import { CodexLessonWriter, CodexReviewer, type CodexSettings } from "./codexAgents.ts";
+import { CodexLessonWriter, CodexReviewer, CodexSpecWriter, type CodexSettings } from "./codexAgents.ts";
 import { resolveOnPath, runProcess } from "./commandRunner.ts";
 
 /*
@@ -10,19 +10,19 @@ import { resolveOnPath, runProcess } from "./commandRunner.ts";
  * Builder, Reviewer, LessonWriter), so it never learns which AI runs a role; the choice is made in the wiring.
  */
 
-/** A provider for the roles that only read: the reviewers and the lesson writer. */
+/** A provider for the roles that only read: the spec writer, the reviewers and the lesson writer. */
 export interface ReadOnlyAgentProvider<S> {
+  specWriter(settings: S, ctx: AgentContext): SpecWriter;
   reviewer(lens: ReviewLens, settings: S, ctx: AgentContext): Reviewer;
   lessonWriter(settings: S): LessonWriter;
 }
 
 /** A provider for every role, the writing ones included. */
 export interface AgentProvider<S> extends ReadOnlyAgentProvider<S> {
-  specWriter(settings: S, ctx: AgentContext): SpecWriter;
   builder(settings: S, ctx: AgentContext, allowedBash: string[], specPath: (task: Task) => string): Builder;
 }
 
-/** Codex runs the read-only roles only (issue #26); the config refuses it on the spec writer and the builder. */
+/** Codex runs the read-only roles only (issue #26); the config refuses it on the builder. */
 export interface Providers {
   claude: AgentProvider<AgentSettings>;
   codex: ReadOnlyAgentProvider<CodexSettings>;
@@ -36,6 +36,7 @@ export const claudeProvider: AgentProvider<AgentSettings> = {
 };
 
 export const codexProvider: ReadOnlyAgentProvider<CodexSettings> = {
+  specWriter: (settings, ctx) => new CodexSpecWriter(settings, ctx),
   reviewer: (lens, settings, ctx) => new CodexReviewer(lens, settings, ctx),
   lessonWriter: (settings) => new CodexLessonWriter(settings),
 };
@@ -44,7 +45,8 @@ export const defaultProviders: Providers = { claude: claudeProvider, codex: code
 
 /** The config path of every role set to codex, e.g. "reviewers.security"; the lesson writer counts only with memory on. */
 export function codexRoles(config: FactoryConfig): string[] {
-  const roles = REVIEW_LENSES.filter((lens) => config.reviewers[lens].provider === "codex").map((lens) => `reviewers.${lens}`);
+  const roles = config.specWriter.provider === "codex" ? ["specWriter"] : [];
+  roles.push(...REVIEW_LENSES.filter((lens) => config.reviewers[lens].provider === "codex").map((lens) => `reviewers.${lens}`));
   if (config.memory.enabled && config.memory.lessonWriter.provider === "codex") roles.push("memory.lessonWriter");
   return roles;
 }

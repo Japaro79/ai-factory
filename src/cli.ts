@@ -28,6 +28,8 @@ Usage:
   factory add --repo <path> [--name <name>]   Init the repo if needed and register it as a factory project.
               [--config <path>]               Register with an existing config instead of writing one into the repo.
   factory projects                            List the registered projects.
+  factory deliver --project <name> [--json]   Deliver an app: tests, smoke check and README must all be green before
+                                              the configured installable builds run. Audited; exit 0 only when delivered.
   factory dashboard [--port 4747]             Live local view of every project's runs, plus a panel to plan ideas, request
                                               changes and resolve stopped phases (127.0.0.1 only, token-protected).
   factory setup install [--agent a,b] [--dry-run]  Install the harness (rules, skills, agents, MCP, hooks, guard) into
@@ -429,6 +431,14 @@ async function main(): Promise<number> {
   }
 
   // `poll` with no project polls every registered project, one after another, under one lock.
+  if (command === "deliver") {
+    const { deliverCommand } = await import("./commands/deliver.ts");
+    const result = await deliverCommand({ project: values.project, config: values.config, json: values.json === true });
+    process.stdout.write(result.output);
+    process.stderr.write(result.stderr);
+    return result.code;
+  }
+
   if (command === "poll" && !values.project && !values.config) {
     const projects = await registry.list();
     if (!projects.length) {
