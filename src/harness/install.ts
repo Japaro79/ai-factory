@@ -159,11 +159,15 @@ const OPENCODE_PERMISSION: Record<Access, Record<string, string>> = {
 /** Whether the factory home is an installed npm package: it ships dist/cli.js and no src/, which a checkout always has. */
 export const isPackagedHome = (factoryHome: string) => existsSync(join(factoryHome, "dist", "cli.js")) && !existsSync(join(factoryHome, "src", "cli.ts"));
 
-/** The program and arguments that run the factory CLI without a shell: the compiled CLI of an npm install, else a checkout's tsx and src/cli.ts. */
+/**
+ * The program and arguments that run the factory CLI without a shell: the compiled CLI of an npm install, else a
+ * checkout's tsx and src/cli.ts. tsx looks for tsconfig.json from the current folder, not from the script, so a checkout
+ * passes its own: started from any other folder, JSX would otherwise compile in the classic mode and fail at run time.
+ */
 export function factoryCommand(factoryHome: string): string[] {
   const home = slash(factoryHome);
   if (isPackagedHome(factoryHome)) return ["node", `${home}/dist/cli.js`];
-  return ["node", `${home}/node_modules/tsx/dist/cli.mjs`, `${home}/src/cli.ts`];
+  return ["node", `${home}/node_modules/tsx/dist/cli.mjs`, "--tsconfig", `${home}/tsconfig.json`, `${home}/src/cli.ts`];
 }
 const shellCommand = (parts: string[], ...args: string[]) => [...parts.map((p, i) => (i === 0 ? p : `"${p}"`)), ...args].join(" ");
 

@@ -118,7 +118,7 @@ describe("planHarness", () => {
     expect(cfg.agent["factory-explorer"]).toMatchObject({ mode: "subagent", permission: { edit: "deny", bash: "deny", task: "deny" } });
     expect(cfg.agent["factory-builder"].permission).toMatchObject({ task: "deny" });
     expect(cfg.mcp.other).toBeDefined();
-    expect(cfg.mcp["ai-factory-memory"]).toMatchObject({ type: "local", command: ["node", `${factory}/node_modules/tsx/dist/cli.mjs`, `${factory}/src/cli.ts`, "mcp"] });
+    expect(cfg.mcp["ai-factory-memory"]).toMatchObject({ type: "local", command: ["node", `${factory}/node_modules/tsx/dist/cli.mjs`, "--tsconfig", `${factory}/tsconfig.json`, `${factory}/src/cli.ts`, "mcp"] });
     expect(cfg.permission.bash["git -C * push * --force*"]).toBe("deny");
     expect(await read(".config/opencode/skills/issue-draft/references/workflow-actions.md")).toContain("# Changes after publication");
   });

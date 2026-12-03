@@ -23,7 +23,7 @@ beforeEach(async () => {
   // A checkout whose path has a space, a % and an accent; its tsx echoes what it was started with and exits 7.
   checkout = join(root, "fáctory % checkout");
   await mkdir(join(checkout, "node_modules", "tsx", "dist"), { recursive: true });
-  await writeFile(join(checkout, "node_modules", "tsx", "dist", "cli.mjs"), "console.log(JSON.stringify({ args: process.argv.slice(3), cwd: process.cwd() }));\nprocess.exit(7);\n");
+  await writeFile(join(checkout, "node_modules", "tsx", "dist", "cli.mjs"), "console.log(JSON.stringify({ args: process.argv.slice(5), cwd: process.cwd() }));\nprocess.exit(7);\n");
   await mkdir(home, { recursive: true });
   out = [];
   err = [];
@@ -445,7 +445,7 @@ const cleanEnv = () => Object.fromEntries(Object.entries(process.env).filter(([k
   it.skipIf(!windows).each([0, 7])("factory.cmd keeps exit code %i and prints nothing else when the command deletes it", async (code) => {
     const elsewhere = await install();
     const cmd = bin(".local", "bin", "factory.cmd");
-    await writeFile(join(checkout, "node_modules", "tsx", "dist", "cli.mjs"), `import { rmSync } from "node:fs";\nrmSync(process.argv[3]);\nprocess.exit(${code});\n`);
+    await writeFile(join(checkout, "node_modules", "tsx", "dist", "cli.mjs"), `import { rmSync } from "node:fs";\nrmSync(process.argv[5]);\nprocess.exit(${code});\n`);
     const result = spawnSync(process.env.ComSpec ?? "cmd.exe", ["/d", "/s", "/c", `""${cmd}" "${cmd}""`], { cwd: elsewhere, encoding: "utf8", windowsVerbatimArguments: true, env: { ...cleanEnv(), PATH: `${nodeDir};${process.env.SystemRoot}\\System32` } });
     expect(await exists(cmd)).toBe(false);
     expect({ status: result.status, stdout: result.stdout, stderr: result.stderr }).toEqual({ status: code, stdout: "", stderr: "" });
