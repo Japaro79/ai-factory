@@ -67,6 +67,11 @@ Usage:
                                               the plan until you approve it. Every version is kept. Run "factory plan".
               [--dry-run]                     Plan offline with a fixed template, no AI call.
               [--model <m>] [--effort <e>]    The planner AI (default claude-opus-5-5, effort high).
+  factory phases run|status|resolve --project <name>  Build the phases of an approved plan, one PR each. A phase is merged
+                                              only when risk is low, the checks pass and the 4 reviewers approve
+                                              with no blocker or major finding; otherwise it stops and waits for you.
+              [--plan <id>]                   The plan (default: the one in <repo>/.factory/app.json).
+              [--phase <id> --decision merged|retry|skip]  For resolve: your decision on a waiting phase.
   factory usage [record --agent <a> --event <e>]  Show (or record) the local usage log; nothing leaves the machine.
   factory check assess|review|capture|confirm|receipt|mode|hook  Checkpoint: review a change at the depth its
                                               risk calls for, with the agent's own check-* subagents (no AI call
@@ -88,7 +93,8 @@ Options:
   --dry-run         Run everything locally (worktree, agents, checks, commits) but never push, open PRs,
                     label or comment on GitHub. The PR body is written to .factory/runs/<branch>.pr.md.
 
-Nothing is ever merged: each run ends in a pull request that a human reviews.`;
+Nothing is ever merged by run or poll: each run ends in a pull request that a human reviews.
+Only "phases run" merges, and only a low-risk phase that the checks and all 4 reviewers cleared.`;
 
 const OPTIONS = {
   issue: { type: "string" },
@@ -103,6 +109,9 @@ const OPTIONS = {
   model: { type: "string" },
   effort: { type: "string" },
   "plan-version": { type: "string" },
+  plan: { type: "string" },
+  phase: { type: "string" },
+  decision: { type: "string" },
   name: { type: "string" },
   parent: { type: "string" },
   owner: { type: "string" },
@@ -469,6 +478,35 @@ async function main(): Promise<number> {
     console.log(`Checks: ${config.checks.commands.join(" && ")}`);
     console.log(`Limits: ${config.limits.maxRounds} rounds, $${config.limits.maxCostUsd} per task`);
     return 0;
+  }
+
+  if (command === "phases") {
+    const unsupported = unsupportedOptions(values, ["project", "config", "plan", "phase", "decision", "json"]);
+    if (unsupported.length) {
+      console.error(`phases does not support ${unsupported.map((name) => `--${name}`).join(", ")}`);
+      return 1;
+    }
+    const { phasesCommand } = await import("./commands/phases.ts");
+    const { JsonPhaseStateStore, readAppPlanId } = await import("./adapters/phaseStateStore.ts");
+    const { JsonPlanStore } = await import("./adapters/planStore.ts");
+    const { GhMerger } = await import("./adapters/ghMerger.ts");
+    const { PipelinePhaseRunner } = await import("./adapters/pipelinePhaseRunner.ts");
+    const { JsonlAudit } = await import("./adapters/jsonlAudit.ts");
+    const runsDir = runsDirFor(configPath);
+    const { code, output, stderr } = await phasesCommand(
+      { action: positionals[1], plan: values.plan, phase: values.phase, decision: values.decision, json: values.json === true },
+      {
+        repoPath: config.target.repoPath,
+        store: new JsonPhaseStateStore(),
+        plans: new JsonPlanStore(),
+        tasks: new PipelinePhaseRunner(config, { runsDir }),
+        merger: new GhMerger(),
+        audit: new JsonlAudit(runsDir),
+        readAppPlanId,
+      },
+    );
+    if (output) (stderr ? console.error : console.log)(output);
+    return code;
   }
 
   const taskFile = values["task-file"];

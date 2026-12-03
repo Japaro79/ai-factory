@@ -143,6 +143,27 @@ no AI call, it:
 If the repository step fails, the local project stays and the error says so. Tests never reach GitHub: they run in
 temporary folders with a stub `gh`.
 
+## Build the phases
+
+Once a plan is approved, the factory builds its phases one after another, each through the same pipeline as `run`
+(spec, build with TDD, checks, 4 reviewers, approver, risk gate) and each ending in its own pull request.
+
+```
+factory phases run --project <name> [--plan <id>]     build the phases in order (plan id from <repo>/.factory/app.json by default)
+factory phases status --project <name> [--json]       where each phase is
+factory phases resolve --project <name> --phase <id> --decision merged|retry|skip
+```
+
+The merge policy lives in code (`mergeDecision` in `src/domain/phases.ts`), never in an AI. A phase is merged
+automatically **only when**: the pull request was opened, the risk is `low`, every check passes, and all 4 reviewers
+returned a verdict with no `blocker` and no `major` finding (minor findings never block). On high risk, a rejection,
+a failed check, a missing reviewer, a failed merge, or the round or cost limit, the factory stops, saves the phase as
+`waiting-human` with the reason and the PR, and waits for you. Nothing after that phase runs until you decide:
+`merged` (you merged it yourself), `retry` (build it again) or `skip`. The merge uses
+`gh pr merge --merge --match-head-commit <sha>`, so a commit pushed after the review is never merged unreviewed.
+
+The state is kept in `<repo>/.factory/phases.json`. This feature adds no new agent tools.
+
 ## Global technical memory
 
 What one project learned the hard way should never cost hours again in another. The factory keeps a memory of
