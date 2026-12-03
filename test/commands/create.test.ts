@@ -18,6 +18,7 @@ import type { Planner } from "../../src/application/ports.ts";
 import { JsonBuildStatusStore } from "../../src/adapters/buildStatusStore.ts";
 import type { PhaseRunResult } from "../../src/application/phaseRunner.ts";
 import { createCommand, type CreateArgs, type CreateCommandDeps } from "../../src/commands/create.ts";
+import { approve } from "../../src/domain/plan.ts";
 import { loadConfig } from "../../src/config.ts";
 
 let dir: string;
@@ -243,7 +244,10 @@ describe("factory create --run-phases", () => {
         throw new Error("unused");
       },
     };
-    const id = await approvedPlan("pc", odd);
+    // Stored as approved directly: approval may refuse a stack with no template (#110), but older approved plans exist.
+    const draft = await startPlan({ idea: "a shop for acme", platform: "pc" }, { planner: odd, store: store() });
+    await store().save(approve(draft));
+    const id = draft.id;
     let called = false;
     const r = await run({ id, runPhases: true, name: "acme-go" }, { build: builds(), runPhases: async () => ((called = true), phaseResult("done")) });
     expect([r.code, r.stderr]).toEqual([1, true]);
