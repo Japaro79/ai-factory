@@ -68,6 +68,32 @@ async function workingTree(root: string): Promise<string> {
   }
 }
 
+/** The root of the git repository that holds `cwd`; a clear error when there is none. */
+export async function repoRoot(cwd: string): Promise<string> {
+  try {
+    return (await git(cwd, ["rev-parse", "--show-toplevel"])).trim();
+  } catch {
+    throw new Error(`gate: ${cwd} is not inside a git repository.`);
+  }
+}
+
+async function hasCommits(root: string): Promise<boolean> {
+  return git(root, ["rev-parse", "--verify", "--quiet", "HEAD"]).then(
+    () => true,
+    () => false,
+  );
+}
+
+/** The empty tree, in the repository's own hash format: the base of a repository's first commit. */
+async function emptyTree(root: string): Promise<string> {
+  const dir = await mkdtemp(join(tmpdir(), "factory-check-empty-"));
+  try {
+    return (await git(root, ["write-tree"], { GIT_INDEX_FILE: join(dir, "index") })).trim();
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
 interface PatchSection {
   path?: string;
   text: string;
@@ -134,8 +160,7 @@ export async function diffTrees(root: string, from: string, to: string): Promise
 export async function freezeCandidate(cwd: string, options: FreezeOptions = {}): Promise<Candidate> {
   if (options.committedOnly && !options.baseRef) throw new Error("--committed-only needs --base-ref <ref>: the commits after that ref are the change.");
   const root = (await git(cwd, ["rev-parse", "--show-toplevel"])).trim();
-  const baseRef = options.baseRef ?? "HEAD";
-  const baseTree = (await git(root, ["rev-parse", `${baseRef}^{tree}`])).trim();
+  const baseTree = options.baseRef || (await hasCommits(root)) ? (await git(root, ["rev-parse", `${options.baseRef ?? "HEAD"}^{tree}`])).trim() : await emptyTree(root);
   // write-tree only stores tree objects; it never changes the index or the files.
   const candidateTree = options.committedOnly
     ? (await git(root, ["rev-parse", "HEAD^{tree}"])).trim()
