@@ -163,6 +163,21 @@ describe("advice for a waiting phase", () => {
     expect(t.store.state!.phases[0]).toMatchObject({ status: "pending", answer: { text: "usa Opus-MT" } });
   });
 
+  it("still reports a run as waiting when its own advice lost only to a re-ask, the phase still waiting", async () => {
+    let t!: ReturnType<typeof setup>;
+    let tick = 0;
+    const clock = () => new Date(NOW.getTime() + 1000 * ++tick);
+    const newer: AdviceDecision[] = [{ ...DECISIONS[0]!, question: "newer" }];
+    t = setup([opened("high")], new FakeAdvisor(async () => {
+      await advisePhase("/repo/tr", "p1", { store: t.store, audit: t.deps.audit, advisor: new FakeAdvisor(async () => ({ decisions: newer })), plans, now: clock }, "otra cosa");
+      return { decisions: DECISIONS };
+    }));
+    const result = await runPhases({ record }, { ...t.deps, now: clock });
+    expect(result.superseded).toBeUndefined();
+    expect(result.status).toBe("waiting-human");
+    expect(result.state.phases[0]!.advice?.decisions).toEqual(newer);
+  });
+
   it("refuses a re-ask whose advice was dropped because the phase changed meanwhile, keeping the newer advice", async () => {
     const t = setup([opened("high")], new FakeAdvisor(async () => ({ decisions: DECISIONS })));
     await runPhases({ record }, t.deps);

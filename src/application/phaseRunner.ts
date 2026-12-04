@@ -107,7 +107,9 @@ export async function runPhases(input: { record: PlanRecord }, deps: PhaseRunner
         // The advice is best effort: nothing in it may fail the run, whose phase already waits with its causes.
         try {
           const advised = await advise(state, record, phase.id, { ...deps, advisor: deps.advisor });
-          if (advised.dropped) return { status: runStatus(advised.state), state: advised.state, superseded: phase.id };
+          // Superseded only when the owner decided the phase; newer advice from a re-ask leaves it waiting as before.
+          const now = advised.state.phases.find((p) => p.id === phase.id);
+          if (advised.dropped && now?.status !== "waiting-human") return { status: runStatus(advised.state), state: advised.state, superseded: phase.id };
           state = advised.state;
         } catch {
           // The phase stays waiting-human as saved above; the panel shows the plain causes.
