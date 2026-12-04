@@ -50,6 +50,12 @@ describe("GhMerger", () => {
     expect(await calls()).toEqual([["pr", "merge", "https://github.com/acme/shop/pull/7", "--merge", "--match-head-commit", "abc123def"]]);
   });
 
+  it("closes a pull request with a comment and without deleting its branch", async () => {
+    await installStub(0);
+    await new GhMerger().close("https://github.com/acme/shop/pull/7", "Superseded by https://github.com/acme/shop/pull/9.");
+    expect(await calls()).toEqual([["pr", "close", "https://github.com/acme/shop/pull/7", "--comment", "Superseded by https://github.com/acme/shop/pull/9."]]);
+  });
+
   it("throws with gh's message when the merge is refused", async () => {
     await installStub(1);
     await expect(new GhMerger().merge("https://github.com/acme/shop/pull/7", "abc123def")).rejects.toThrow(/merge refused/);

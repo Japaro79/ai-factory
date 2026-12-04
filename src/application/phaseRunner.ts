@@ -112,13 +112,18 @@ export async function runPhases(input: { record: PlanRecord }, deps: PhaseRunner
     // While the phase was built the owner may have decided it (it is no longer running): their decision wins, so the run
     // does not overwrite it, only audits what it spent, and reports itself superseded.
     let decided = false;
+    let previous = undefined as string | undefined;
     state = (await change(store, repoPath, (current) => {
       const base = current ?? state!;
-      if (base.phases.find((p) => p.id === phase!.id)?.status !== "running") {
+      const stored = base.phases.find((p) => p.id === phase!.id);
+      if (stored?.status !== "running") {
         decided = true;
         return undefined;
       }
-      return updatePhase(base, phase!.id, reason === undefined ? { ...facts, status: "merged" } : { ...facts, status: "waiting-human", reason, reasons }, now());
+      // A new PR takes over from the one a retry replaced: it is closed below and forgotten here in the same save.
+      previous = "prUrl" in facts ? stored.supersededPrUrl : undefined;
+      const forget = "prUrl" in facts ? { supersededPrUrl: undefined } : {};
+      return updatePhase(base, phase!.id, reason === undefined ? { ...facts, ...forget, status: "merged" } : { ...facts, ...forget, status: "waiting-human", reason, reasons }, now());
     })) ?? state;
     if (decided) {
       await audit.record({ taskId: auditId(state, phase.id), step: "phase:dropped", outcome: "info", costUsd: outcome.costUsd, detail: { ...facts, dropped: "the phase was decided while it was built" } });
@@ -131,6 +136,16 @@ export async function runPhases(input: { record: PlanRecord }, deps: PhaseRunner
       costUsd: outcome.costUsd,
       detail: { ...facts, reason },
     });
+    if (previous && "prUrl" in facts && previous !== facts.prUrl && merger.close) {
+      // Best effort: the old PR stays open if this fails, and nothing here may fail or delay the phase.
+      const comment = `Superseded by ${facts.prUrl}.`;
+      try {
+        await merger.close(previous, comment);
+        await audit.record({ taskId: auditId(state, phase.id), step: "phase:superseded", outcome: "ok", detail: { closed: previous, by: facts.prUrl } });
+      } catch (error) {
+        await audit.record({ taskId: auditId(state, phase.id), step: "phase:superseded", outcome: "error", detail: { closed: previous, by: facts.prUrl, error: errorText(error) } }).catch(() => undefined);
+      }
+    }
     if (reason !== undefined) {
       if (deps.advisor) {
         // The advice is best effort: nothing in it may fail the run, whose phase already waits with its causes.

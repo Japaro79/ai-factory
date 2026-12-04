@@ -15,6 +15,11 @@ export class GhMerger implements Merger {
     await this.gh(["pr", "merge", prUrl, "--merge", "--match-head-commit", headSha]);
   }
 
+  /** Closes a superseded pull request with a comment; without `--delete-branch`, its branch stays. */
+  async close(prUrl: string, comment: string): Promise<void> {
+    await this.gh(["pr", "close", prUrl, "--comment", comment]);
+  }
+
   private async gh(args: string[]): Promise<string> {
     const r = await this.run("gh", args, { timeoutMs: TIMEOUT_MS });
     if (r.code !== 0) throw new Error(`gh ${args.slice(0, 2).join(" ")} failed (${r.code}): ${(r.stderr || r.stdout).trim()}`);

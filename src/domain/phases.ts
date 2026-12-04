@@ -10,6 +10,8 @@ export interface PhaseState {
   title: string;
   status: PhaseStatus;
   prUrl?: string;
+  /** The pull request of the attempt a retry replaced; the next run that opens a new one closes it, then clears this. */
+  supersededPrUrl?: string;
   /** Why a human is needed (waiting-human only). */
   reason?: string;
   /** The same causes, one per item, for the owner to read and answer (waiting-human only). */
@@ -150,7 +152,8 @@ export function resolveDecision(state: PhaseRunState, id: string, decision: Huma
   const text = answer?.trim();
   if (text && decision !== "retry") throw new Error(`An answer goes only with retry, not with ${decision}.`);
   const cleared = { reason: undefined, reasons: undefined, advice: undefined, adviceError: undefined };
-  if (decision !== "retry") return updatePhase(state, id, { ...cleared, status: decision === "merged" ? "merged" : "skipped" }, now);
+  if (decision !== "retry") return updatePhase(state, id, { ...cleared, supersededPrUrl: undefined, status: decision === "merged" ? "merged" : "skipped" }, now);
   const asked = phase.reasons ?? (phase.reason ? [phase.reason] : []);
-  return updatePhase(state, id, { ...cleared, status: "pending", prUrl: undefined, ...(text ? { answer: { text, reasons: asked, at: now } } : {}) }, now);
+  // The PR of this attempt (or of an earlier one a failed retry never replaced) is remembered for the next run to close.
+  return updatePhase(state, id, { ...cleared, status: "pending", prUrl: undefined, supersededPrUrl: phase.prUrl ?? phase.supersededPrUrl, ...(text ? { answer: { text, reasons: asked, at: now } } : {}) }, now);
 }
