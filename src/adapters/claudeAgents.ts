@@ -35,6 +35,8 @@ const EDIT_TOOLS = ["Read", "Edit", "Write", "Glob", "Grep"];
 /** The builder's built-in delete command; the tool guard applies its own checks to every `git rm`, whatever rule allowed it. */
 export const BUILDER_BUILTIN_BASH = ["Bash(git rm:*)"];
 export const builderTools = (allowedBash: string[]): string[] => [...EDIT_TOOLS, ...allowedBash, ...BUILDER_BUILTIN_BASH];
+/** The most provider text a failure message carries. */
+const API_ERROR_TEXT_LIMIT = 300;
 const ALWAYS_DENIED = ["WebFetch", "WebSearch", "Task", "Agent", "NotebookEdit"];
 
 export const specSchema = z.object({
@@ -121,6 +123,12 @@ export async function runAgent<S extends z.ZodType>(opts: RunOptions<S>): Promis
     cost = message.total_cost_usd;
     if (message.subtype !== "success") {
       throw new AgentFailure(`agent ended with ${message.subtype}`, cost);
+    }
+    if (message.is_error) {
+      const status = message.api_error_status == null ? "" : ` (status ${message.api_error_status})`;
+      const text = message.result.replace(/\s+/g, " ").trim();
+      const bounded = text.length > API_ERROR_TEXT_LIMIT ? `${text.slice(0, API_ERROR_TEXT_LIMIT)}...` : text;
+      throw new AgentFailure(`agent ended on an API error${status}: ${bounded}`, cost);
     }
     const parsed = opts.schema.safeParse(message.structured_output);
     if (!parsed.success) throw new AgentFailure(`agent returned invalid output: ${parsed.error.message}`, cost);
