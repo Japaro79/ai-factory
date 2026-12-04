@@ -44,6 +44,43 @@ describe("classifyRisk", () => {
     expect(result.reasons).toEqual(["diff size 301 lines exceeds 300"]);
   });
 
+  it("leaves generated lock files out of the diff size, in any folder", () => {
+    const locks = ["package-lock.json", "app/pnpm-lock.yaml", "yarn.lock", "go.sum", "Cargo.lock", "poetry.lock", "composer.lock", "npm-shrinkwrap.json"];
+    const result = classifyRisk(
+      {
+        files: [
+          { path: "src/overlay.ts", status: "added", additions: 120, deletions: 0 },
+          ...locks.map((path) => ({ path, status: "modified" as const, additions: 3000, deletions: 100 })),
+        ],
+      },
+      { ...rules, highRiskPaths: [] },
+    );
+    expect(result.level).toBe("high");
+    expect(result.reasons).toEqual(locks.map((path) => `dependency lock file changed: ${path}`));
+  });
+
+  it("keeps a lock-file-only change high when no path rule names it, at the root or in a subfolder", () => {
+    for (const path of ["poetry.lock", "app/package-lock.json"]) {
+      const result = classifyRisk(
+        { files: [{ path, status: "modified", additions: 3000, deletions: 100 }] },
+        { ...rules, highRiskPaths: [{ pattern: "package-lock.json", reason: "dependencies" }] },
+      );
+      expect(result).toEqual({ level: "high", reasons: [`dependency lock file changed: ${path}`] });
+    }
+  });
+
+  it("counts look-alike names toward the size", () => {
+    for (const path of ["my-package-lock.json", "go.sum.bak", "package-lock.json.orig", "docs/yarn.lock/notes.md", "PACKAGE-LOCK.JSON"]) {
+      const result = classifyRisk({ files: [{ path, status: "modified", additions: 301, deletions: 0 }] }, { ...rules, highRiskPaths: [] });
+      expect(result.reasons).toEqual(["diff size 301 lines exceeds 300"]);
+    }
+  });
+
+  it("still counts a lock file toward a high-risk path rule that names it", () => {
+    const result = classifyRisk({ files: [{ path: "pubspec.lock", status: "modified", additions: 4000, deletions: 0 }] }, rules);
+    expect(result.reasons).toEqual(["dependencies: pubspec.lock"]);
+  });
+
   it("is high when a test file is deleted", () => {
     const result = classifyRisk(
       { files: [{ path: "test/widgets/x_test.dart", status: "deleted", additions: 0, deletions: 40 }] },
