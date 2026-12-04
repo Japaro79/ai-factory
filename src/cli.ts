@@ -326,7 +326,9 @@ async function main(): Promise<number> {
           const record = await plans.load(planId);
           if (!record) throw new Error(`Plan "${planId}" not found.`);
           const runsDir = runsDirFor(projectConfig);
-          return runPhases({ record }, { repoPath: config.target.repoPath, store: new JsonPhaseStateStore(), tasks: new PipelinePhaseRunner(config, { runsDir }), merger: new GhMerger(), audit: new JsonlAudit(runsDir) });
+          const { ClaudeAdvisor } = await import("./adapters/claudeAdvisor.ts");
+          const deps = { repoPath: config.target.repoPath, store: new JsonPhaseStateStore(), tasks: new PipelinePhaseRunner(config, { runsDir }), merger: new GhMerger(), audit: new JsonlAudit(runsDir) };
+          return runPhases({ record }, { ...deps, advisor: new ClaudeAdvisor() });
         },
       },
     );
@@ -408,6 +410,7 @@ async function main(): Promise<number> {
         dryRun
           ? new (await import("./adapters/offlinePlanner.ts")).OfflinePlanner()
           : new (await import("./adapters/claudePlanner.ts")).ClaudePlanner({ model: DEFAULT_PLANNER_MODEL, effort: DEFAULT_PLANNER_EFFORT, maxTurns: 6 }),
+      advisor: async () => new (await import("./adapters/claudeAdvisor.ts")).ClaudeAdvisor(),
       auditFor: (project) => new JsonlAudit(runsDirFor(project.configPath)),
       spawnFactory: spawnFactoryCli(fileURLToPath(import.meta.url), process.cwd()),
       memory: new JsonlMemory(),
@@ -554,6 +557,7 @@ async function main(): Promise<number> {
         audit: new JsonlAudit(runsDir),
         readAppPlanId,
         build: new (await import("./adapters/buildStatusStore.ts")).JsonBuildStatusStore(),
+        advisor: new (await import("./adapters/claudeAdvisor.ts")).ClaudeAdvisor(),
       },
     );
     if (output) (stderr ? console.error : console.log)(output);

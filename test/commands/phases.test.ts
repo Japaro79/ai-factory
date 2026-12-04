@@ -29,7 +29,7 @@ const opened = (n: number, level: "low" | "high"): TaskOutcome => ({
   missingLenses: [],
 });
 
-function setup(plans: PlanRecord[], outcomes: TaskOutcome[], appPlanId?: string, build?: BuildStatusStore) {
+function setup(plans: PlanRecord[], outcomes: TaskOutcome[], appPlanId?: string, build?: BuildStatusStore, advisor?: PhasesCommandDeps["advisor"]) {
   let state: PhaseRunState | undefined;
   const store: PhaseStateStore = { load: async () => state, save: async (_r, s) => void (state = structuredClone(s)) };
   const plansStore: PlanStore = { save: async () => {}, load: async (id) => plans.find((p) => p.id === id), list: async () => plans };
@@ -37,7 +37,7 @@ function setup(plans: PlanRecord[], outcomes: TaskOutcome[], appPlanId?: string,
   const tasks: PhaseTaskRunner = { run: async () => outcomes[i++]! };
   const merged: string[] = [];
   const merger: Merger = { merge: async (url) => void merged.push(url) };
-  const deps: PhasesCommandDeps = { repoPath: "/repo/shop", store, plans: plansStore, tasks, merger, audit: { record: async () => {} }, readAppPlanId: async () => appPlanId, build };
+  const deps: PhasesCommandDeps = { repoPath: "/repo/shop", store, plans: plansStore, tasks, merger, audit: { record: async () => {} }, readAppPlanId: async () => appPlanId, build, ...(advisor ? { advisor } : {}) };
   const run = (args: Partial<PhasesArgs> & { action?: string }) => phasesCommand({ json: false, ...args }, deps);
   return { run, merged, get state() { return state; } };
 }
@@ -62,6 +62,25 @@ describe("factory phases (command module)", () => {
     expect(seen).toEqual(["building-phases", "waiting-human"]);
     expect(saved["p-shop"]).toMatchObject({ status: "waiting-human", project: "shop", dir: "/repo/shop", startedAt: "2026-12-04T00:00:00.000Z" });
     expect(saved["p-shop"]?.pid).toBe(process.pid);
+  });
+
+  it("run leaves the build record alone when the owner decided the phase while its advice was prepared", async () => {
+    const saved: Record<string, BuildStatus> = { "p-shop": { status: "waiting-human", project: "shop", startedAt: "2026-12-04T00:00:00.000Z", updatedAt: "2026-12-04T00:10:00.000Z" } };
+    const seen: string[] = [];
+    const build: BuildStatusStore = { load: async (id) => saved[id], save: async (id, s) => void (seen.push(s.status), (saved[id] = s)) };
+    let t!: ReturnType<typeof setup>;
+    const options = [{ label: "a", tradeoffs: "a", why: "a" }, { label: "b", tradeoffs: "b", why: "b" }];
+    const advisor = {
+      advise: async () => {
+        await t.run({ action: "resolve", phase: "p2", decision: "retry", answer: "do b" });
+        return { output: { decisions: [{ question: "?", options, recommended: 0 }] }, costUsd: 0.1, model: "m" };
+      },
+    };
+    t = setup([record("approved")], [opened(1, "low"), opened(2, "high")], "p-shop", build, advisor);
+    const r = await t.run({ action: "run" });
+    expect(seen).toEqual(["building-phases"]);
+    expect(r.code).toBe(0);
+    expect(r.output).toContain("Phase p2 was decided while its advice was prepared");
   });
 
   it("run writes no build record for a plan that has none (an app not built from the panel)", async () => {

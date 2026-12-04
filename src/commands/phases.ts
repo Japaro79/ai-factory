@@ -40,6 +40,9 @@ function render(state: PhaseRunState): string {
 
 function summary(result: PhaseRunResult): CommandResult {
   const text = render(result.state);
+  if (result.superseded) {
+    return { code: 0, output: `${text}\n\nPhase ${result.superseded} was decided while its advice was prepared; the run that follows that decision reports from here.`, stderr: false };
+  }
   if (result.status === "done") return { code: 0, output: `${text}\n\nAll phases are done.`, stderr: false };
   if (result.status === "pending") return { code: 0, output: `${text}\n\nContinue with: factory phases run --project <name>`, stderr: false };
   const waiting = result.state.phases.find((p) => p.status === "waiting-human")!;
@@ -65,7 +68,8 @@ export async function phasesCommand(args: PhasesArgs, deps: PhasesCommandDeps): 
         await note({ status: "failed", error: error instanceof Error ? error.message : String(error) });
         throw error;
       }
-      await note({ status: result.status === "done" ? "done" : result.status === "waiting-human" ? "waiting-human" : "failed", error: result.status === "pending" ? "The phases did not finish." : undefined });
+      // A superseded run's phase was decided meanwhile, and the run that decision started owns the build record now.
+      if (!result.superseded) await note({ status: result.status === "done" ? "done" : result.status === "waiting-human" ? "waiting-human" : "failed", error: result.status === "pending" ? "The phases did not finish." : undefined });
       return summary(result);
     }
     if (args.action === "status") {

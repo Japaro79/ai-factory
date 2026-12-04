@@ -26,6 +26,8 @@ export interface AgentSettings {
   model: string;
   effort: "low" | "medium" | "high" | "xhigh" | "max";
   maxTurns: number;
+  /** A hard cost cap for the call: the SDK stops it with `error_max_budget_usd` once it is spent. */
+  maxBudgetUsd?: number;
 }
 
 const READ_ONLY_TOOLS = ["Read", "Glob", "Grep"];
@@ -96,6 +98,7 @@ export async function runAgent<S extends z.ZodType>(opts: RunOptions<S>): Promis
       model: opts.settings.model,
       effort: opts.settings.effort,
       maxTurns: opts.settings.maxTurns,
+      ...(opts.settings.maxBudgetUsd === undefined ? {} : { maxBudgetUsd: opts.settings.maxBudgetUsd }),
       settingSources: [],
       permissionMode: "dontAsk",
       allowedTools: opts.allowedTools,

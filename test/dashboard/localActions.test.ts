@@ -10,11 +10,14 @@ import { JsonPlanStore } from "../../src/adapters/planStore.ts";
 import { ProjectRegistry } from "../../src/adapters/projectRegistry.ts";
 import { localActions, type LocalActionsDeps } from "../../src/dashboard/actions.ts";
 import type { PhaseRunState } from "../../src/domain/phases.ts";
+import { approve } from "../../src/domain/plan.ts";
+import { plan } from "../domain/planFixture.ts";
 
 let dir: string;
 let spawned: string[][];
 let audits: unknown[];
 let planners: boolean[];
+let advised: unknown[];
 
 const depsOf = (): LocalActionsDeps => ({
     plans: new JsonPlanStore(join(dir, "plans")),
@@ -27,6 +30,12 @@ const depsOf = (): LocalActionsDeps => ({
     },
     auditFor: () => ({ record: async (e) => void audits.push(e) }),
     spawnFactory: (args) => void spawned.push(args),
+    advisor: () => ({
+      advise: async (input) => {
+        advised.push(input);
+        return { output: { decisions: [{ question: "Which?", options: [{ label: "A", tradeoffs: "a", why: "a" }, { label: "B", tradeoffs: "b", why: "b" }], recommended: 1 }] }, costUsd: 0.1, model: "m" };
+      },
+    }),
 });
 const actions = () => localActions(depsOf());
 
@@ -35,6 +44,7 @@ beforeEach(async () => {
   spawned = [];
   audits = [];
   planners = [];
+  advised = [];
   await mkdir(join(dir, "acme"), { recursive: true });
   await new ProjectRegistry(join(dir, "projects.json")).add({ name: "acme", repoPath: join(dir, "acme"), configPath: join(dir, "acme", ".factory", "project.json") });
 });
@@ -92,6 +102,18 @@ describe("localActions", () => {
     expect(audits).toHaveLength(1);
     await expect(a.resolvePhase({ project: "acme", phaseId: "phase-1", decision: "skip" })).rejects.toThrow();
     await expect(a.phaseStatus("ghost")).rejects.toThrow(/Unknown project/);
+  });
+
+  it("asks for a waiting phase's advice again with the owner's draft and stores it", async () => {
+    const record = approve({ id: "p1", idea: "una tienda", platform: "pc", status: "draft", versions: [{ version: 1, plan: plan({ phases: [{ id: "phase-1", title: "Base", goal: "g", tasks: [] }] }), request: "x", createdAt: "2026-11-20T10:00:00Z" }] });
+    await new JsonPlanStore(join(dir, "plans")).save(record);
+    await new JsonPhaseStateStore().save(join(dir, "acme"), { planId: "p1", planVersion: 1, phases: [{ id: "phase-1", title: "Base", status: "waiting-human", reasons: ["high risk: x"], updatedAt: "2026-11-20T10:00:00Z" }] });
+    const state = await actions().advisePhase({ project: "acme", phaseId: "phase-1", draft: "mi borrador" });
+    expect(advised).toEqual([{ idea: "una tienda", phase: { id: "phase-1", title: "Base", goal: "g", tasks: [] }, reasons: ["high risk: x"], draft: "mi borrador" }]);
+    expect(state.phases[0]?.advice?.decisions[0]?.recommended).toBe(1);
+    expect((await new JsonPhaseStateStore().load(join(dir, "acme")))?.phases[0]?.advice?.costUsd).toBe(0.1);
+    expect(audits).toMatchObject([{ step: "phase:advice", outcome: "ok", costUsd: 0.1 }]);
+    await expect(actions().advisePhase({ project: "ghost", phaseId: "phase-1" })).rejects.toThrow(/Unknown project/);
   });
 
   it("continues the phase run after a decision that leaves phases to build, and only then", async () => {

@@ -233,6 +233,9 @@
   .phase .st { font-family: var(--mono); font-size: 12px; } .phase .st.waiting-human { color: var(--warn); } .phase .st.merged { color: var(--ok); }
   .phase .causes { flex-basis: 100%; margin: 0; padding-left: 18px; color: var(--ink); } .phase .causes li { margin: 2px 0; }
   .phase .answered { flex-basis: 100%; color: var(--ink-2, inherit); } .phase textarea { flex-basis: 100%; }
+  .phase .advice { flex-basis: 100%; } .phase .advice h4 { margin: 4px 0; } .phase .advice fieldset { border: 1px solid var(--hair); margin: 6px 0; }
+  .phase .advice .opt { display: flex; flex-wrap: wrap; gap: 6px; align-items: baseline; margin: 4px 0; } .phase .advice .opt small { flex-basis: 100%; padding-left: 22px; }
+  .phase .advice .opt.rec b { color: var(--ok); } .phase .advice .muted { margin: 4px 0; opacity: .75; }
   .panel input[type="text"] { font: inherit; color: var(--ink); background: var(--well); border: 1px solid var(--hair-2); border-radius: 12px; padding: 8px 12px; min-width: 0; flex: 1 1 180px; }
   .spin { display: inline-block; width: 11px; height: 11px; margin-right: 7px; vertical-align: -1px; border: 2px solid var(--hair-2); border-top-color: var(--amber); border-radius: 50%; animation: spin .8s linear infinite; }
   @keyframes spin { to { transform: rotate(360deg); } }
@@ -757,6 +760,37 @@ setInterval(poll, 2000);
   }
   // What the owner typed for each waiting phase, kept across the 3 s refresh; a focused answer box is never redrawn.
   const drafts = {};
+  // The advice option the owner chose per decision, per waiting phase, kept across the refresh like the drafts.
+  const picks = {};
+  // The answer text for the chosen options, one line per decision in the advice's order.
+  function adviceText(advice, picked) {
+    return advice.decisions.flatMap((d, i) => { const o = d.options[picked[i]]; return o ? [d.question + " → " + o.label + " (" + o.why + ")"] : []; }).join("\n");
+  }
+  // The factory's advice for a waiting phase: each decision as choices with the recommended one marked; choosing fills
+  // the answer box, which the owner can still edit. Without advice the plain causes and the answer box are enough.
+  function adviceBox(ph, key, area) {
+    const box = el("div", undefined, "advice");
+    if (!ph.advice) {
+      if (ph.adviceError) box.append(el("p", "No se pudo preparar el consejo (" + ph.adviceError + "). Decide con las causas de arriba.", "muted"));
+      return box;
+    }
+    box.append(el("h4", "Consejo de la fábrica"));
+    // Choices belong to this piece of advice; newer advice (from the CLI or a re-ask) starts them over.
+    const picked = picks[key]?.at === ph.advice.at ? picks[key].sel : (picks[key] = { at: ph.advice.at, sel: {} }).sel;
+    ph.advice.decisions.forEach((d, di) => {
+      const set = el("fieldset"); set.append(el("legend", d.question));
+      d.options.forEach((o, i) => {
+        const label = el("label", undefined, i === d.recommended ? "opt rec" : "opt"), input = el("input");
+        input.type = "radio"; input.name = "advice-" + key + "-" + di; input.checked = picked[di] === i;
+        input.addEventListener("change", () => { picked[di] = i; area.value = drafts[key] = adviceText(ph.advice, picked); });
+        label.append(input, el("b", o.label + (i === d.recommended ? " (recomendada)" : "")), el("small", o.why + " · " + o.tradeoffs));
+        set.append(label);
+      });
+      box.append(set);
+    });
+    box.append(el("p", "O escribe tu propia respuesta abajo.", "muted"));
+    return box;
+  }
   async function loadPhases() {
     if (!current || $("phases-body").contains(document.activeElement) && document.activeElement.tagName === "TEXTAREA") return;
     try {
@@ -776,13 +810,22 @@ setInterval(poll, 2000);
           area.placeholder = "Tu respuesta a lo de arriba (opcional): qué debe cambiar. Se envía con «Repetir con mi respuesta».";
           area.setAttribute("aria-label", "Tu respuesta para la fase " + ph.id);
           area.addEventListener("input", () => { drafts[key] = area.value; });
-          row.append(area);
+          row.append(adviceBox(ph, key, area), area);
+          const again = el("button", ph.advice ? "Pedir consejo otra vez" : "Pedir consejo"); again.type = "button";
+          again.addEventListener("click", () => busy(again, "phases-msg", "Preparando el consejo…", async () => {
+            const draft = (drafts[key] || "").trim();
+            await api("POST", "/api/projects/" + encodeURIComponent(current) + "/phases/" + encodeURIComponent(ph.id) + "/advice", draft ? { draft } : {});
+            delete picks[key];
+            await loadPhases();
+          }));
+          row.append(again);
           for (const [decision, label] of [["merged", "Ya la he mergeado"], ["retry", "Repetir con mi respuesta"], ["skip", "Saltar la fase"]]) {
             const b = el("button", label); b.type = "button";
             b.addEventListener("click", () => busy(b, "phases-msg", "Resolviendo…", async () => {
               const answer = (drafts[key] || "").trim();
               await api("POST", "/api/projects/" + encodeURIComponent(current) + "/phases/" + encodeURIComponent(ph.id) + "/resolve", decision === "retry" && answer ? { decision, answer } : { decision });
               delete drafts[key];
+              delete picks[key];
               await loadPhases();
               // A decision that leaves phases to build starts them in the background; follow them in the plan view.
               setTimeout(refreshBuild, 4000);

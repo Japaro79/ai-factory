@@ -1,5 +1,5 @@
 import type { Plan, PlanRecord, Platform } from "../domain/plan.ts";
-import type { PhaseRunState } from "../domain/phases.ts";
+import type { AdviceDecision, PhaseRunState } from "../domain/phases.ts";
 import type { BuildReport, DiffSummary, Lesson, ReviewLens, ReviewVerdict, Spec, Task, TaskOutcome } from "../domain/types.ts";
 
 /** Result of an agent call: the typed output plus what it cost. */
@@ -141,6 +141,20 @@ export interface PhaseStateStore {
 export interface PhaseTaskRunner {
   /** `answer`: the owner's answer to why the last run of this phase stopped, and those causes. */
   run(phase: { id: string; title: string; goal: string; tasks: string[]; answer?: { text: string; reasons: string[] } }): Promise<TaskOutcome>;
+}
+
+/**
+ * Turns the causes that stopped a phase into advice for the owner: the decisions to make, 2 to 4 options each with
+ * tradeoffs, and a recommendation, written in the language of the idea. One bounded call with a cost cap.
+ */
+export interface PhaseAdvisor {
+  advise(input: {
+    idea: string;
+    phase: { id: string; title: string; goal: string; tasks: string[] };
+    reasons: string[];
+    /** What the owner has written so far, when they ask again from the panel. */
+    draft?: string;
+  }): Promise<AgentResult<{ decisions: AdviceDecision[] }>>;
 }
 
 /** The new project's folder on disk. Paths given to `write` are relative to `dir` and never leave it. */

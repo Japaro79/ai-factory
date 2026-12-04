@@ -16,6 +16,10 @@ export interface PhaseState {
   reasons?: string[];
   /** The owner's answer given with the last retry; the next run of the phase follows it. */
   answer?: PhaseAnswer;
+  /** The factory's advice on the causes (waiting-human only); absent when it was not asked for or the call failed. */
+  advice?: PhaseAdvice;
+  /** Why the advice call failed; the owner then decides from the plain causes. */
+  adviceError?: string;
   risk?: RiskLevel;
   rounds?: number;
   costUsd?: number;
@@ -27,6 +31,38 @@ export interface PhaseAnswer {
   text: string;
   reasons: string[];
   at: string;
+}
+
+/** One way to settle a decision: what it is, its tradeoffs, and one line on why it fits or not. */
+export interface AdviceOption {
+  label: string;
+  tradeoffs: string;
+  why: string;
+}
+
+/** A decision the owner must make, with 2 to 4 options and the index of the recommended one. */
+export interface AdviceDecision {
+  question: string;
+  options: AdviceOption[];
+  recommended: number;
+}
+
+/** The factory's advice on why a phase stopped, with what the advice call cost. */
+export interface PhaseAdvice {
+  decisions: AdviceDecision[];
+  costUsd: number;
+  model: string;
+  at: string;
+}
+
+/** What breaks the advice rules (at least one decision, 2 to 4 options each, a recommendation among them), or undefined. */
+export function adviceProblem(decisions: AdviceDecision[]): string | undefined {
+  if (decisions.length === 0) return "the advice has no decision";
+  for (const d of decisions) {
+    if (d.options.length < 2 || d.options.length > 4) return `"${d.question}" needs 2 to 4 options, not ${d.options.length}`;
+    if (!Number.isInteger(d.recommended) || d.recommended < 0 || d.recommended >= d.options.length) return `"${d.question}" does not recommend one of its options`;
+  }
+  return undefined;
 }
 
 export interface PhaseRunState {
@@ -113,7 +149,7 @@ export function resolveDecision(state: PhaseRunState, id: string, decision: Huma
   if (phase.status !== "waiting-human") throw new Error(`Phase "${id}" is ${phase.status}, not waiting-human.`);
   const text = answer?.trim();
   if (text && decision !== "retry") throw new Error(`An answer goes only with retry, not with ${decision}.`);
-  const cleared = { reason: undefined, reasons: undefined };
+  const cleared = { reason: undefined, reasons: undefined, advice: undefined, adviceError: undefined };
   if (decision !== "retry") return updatePhase(state, id, { ...cleared, status: decision === "merged" ? "merged" : "skipped" }, now);
   const asked = phase.reasons ?? (phase.reason ? [phase.reason] : []);
   return updatePhase(state, id, { ...cleared, status: "pending", prUrl: undefined, ...(text ? { answer: { text, reasons: asked, at: now } } : {}) }, now);
