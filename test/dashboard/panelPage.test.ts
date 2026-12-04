@@ -91,6 +91,18 @@ describe("panel page", () => {
     expect(script).toContain("const appExists = () => !!plan?.build?.dir;");
   });
 
+  it("lists a waiting phase's causes and lets the owner answer them with the retry", () => {
+    const script = /<script id="panel-script">([\s\S]*?)<\/script>/.exec(html)?.[1] ?? "";
+    // Each cause on its own line, in the phases view and in the plan's build view.
+    expect(script).toContain("function causes(ph) {");
+    expect(script.match(/causes\(ph\)/g)?.length).toBeGreaterThanOrEqual(3);
+    // A box for the answer, sent only with retry, and kept while the 3 s refresh runs.
+    expect(script).toContain('el("textarea"');
+    expect(script).toContain('decision === "retry" && answer ? { decision, answer } : { decision }');
+    expect(script).toMatch(/async function loadPhases\(\) \{\r?\n    if \(!current \|\| \$\("phases-body"\)\.contains\(document\.activeElement\) && document\.activeElement\.tagName === "TEXTAREA"\) return;/);
+    expect(script).toContain("area.value = drafts[key]");
+  });
+
   it("keeps the panel script valid JavaScript", () => {
     const script = /<script id="panel-script">([\s\S]*?)<\/script>/.exec(html)?.[1] ?? "";
     expect(() => new Function(script)).not.toThrow();

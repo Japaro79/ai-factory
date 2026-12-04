@@ -85,8 +85,8 @@ const ROUTES: Route[] = [
   {
     method: "POST",
     pattern: /^\/api\/projects\/([^/]+)\/phases\/([^/]+)\/resolve$/,
-    schema: z.strictObject({ decision: z.enum(HUMAN_DECISIONS as [string, ...string[]]) }),
-    run: (a, [project, phaseId], b) => a.resolvePhase({ project: project!, phaseId: phaseId!, decision: b.decision }),
+    schema: z.strictObject({ decision: z.enum(HUMAN_DECISIONS as [string, ...string[]]), answer: z.string().max(4000).optional() }),
+    run: (a, [project, phaseId], b) => a.resolvePhase({ project: project!, phaseId: phaseId!, decision: b.decision, ...(b.answer === undefined ? {} : { answer: b.answer }) }),
   },
 ];
 

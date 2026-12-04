@@ -75,6 +75,7 @@ Usage:
                                               with no blocker or major finding; otherwise it stops and waits for you.
               [--plan <id>]                   The plan (default: the one in <repo>/.factory/app.json).
               [--phase <id> --decision merged|retry|skip]  For resolve: your decision on a waiting phase.
+              [--answer "<text>"]             With retry: your answer to why the phase stopped; its next run follows it.
   factory usage [record --agent <a> --event <e>]  Show (or record) the local usage log; nothing leaves the machine.
   factory check assess|review|capture|confirm|receipt|mode|hook  Checkpoint: review a change at the depth its
                                               risk calls for, with the agent's own check-* subagents (no AI call
@@ -115,6 +116,7 @@ const OPTIONS = {
   plan: { type: "string" },
   phase: { type: "string" },
   decision: { type: "string" },
+  answer: { type: "string" },
   name: { type: "string" },
   parent: { type: "string" },
   owner: { type: "string" },
@@ -529,7 +531,7 @@ async function main(): Promise<number> {
   }
 
   if (command === "phases") {
-    const unsupported = unsupportedOptions(values, ["project", "config", "plan", "phase", "decision", "json"]);
+    const unsupported = unsupportedOptions(values, ["project", "config", "plan", "phase", "decision", "answer", "json"]);
     if (unsupported.length) {
       console.error(`phases does not support ${unsupported.map((name) => `--${name}`).join(", ")}`);
       return 1;
@@ -542,7 +544,7 @@ async function main(): Promise<number> {
     const { JsonlAudit } = await import("./adapters/jsonlAudit.ts");
     const runsDir = runsDirFor(configPath);
     const { code, output, stderr } = await phasesCommand(
-      { action: positionals[1], plan: values.plan, phase: values.phase, decision: values.decision, json: values.json === true },
+      { action: positionals[1], plan: values.plan, phase: values.phase, decision: values.decision, answer: values.answer, json: values.json === true },
       {
         repoPath: config.target.repoPath,
         store: new JsonPhaseStateStore(),

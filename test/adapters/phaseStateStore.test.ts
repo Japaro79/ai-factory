@@ -28,6 +28,16 @@ describe("JsonPhaseStateStore", () => {
     expect(await readdir(join(repo, ".factory"))).toEqual(["phases.json"]);
   });
 
+  it("keeps a phase's separate causes and the owner's answer", async () => {
+    const store = new JsonPhaseStateStore();
+    const answered: PhaseRunState = {
+      ...state,
+      phases: [{ ...state.phases[0]!, reasons: ["high risk: touches auth"], answer: { text: "Use the official API.", reasons: ["high risk: touches auth"], at: "2030-01-02T00:00:00.000Z" } }],
+    };
+    await store.save(repo, answered);
+    expect(await store.load(repo)).toEqual(answered);
+  });
+
   it("overwrites the previous state", async () => {
     const store = new JsonPhaseStateStore();
     await store.save(repo, state);

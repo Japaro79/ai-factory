@@ -6,7 +6,7 @@ import type { CommandResult } from "./plan.ts";
 
 export const PHASES_USAGE = `factory phases run --project <name> [--plan <id>]
 factory phases status --project <name> [--json]
-factory phases resolve --project <name> --phase <id> --decision merged|retry|skip`;
+factory phases resolve --project <name> --phase <id> --decision merged|retry|skip [--answer "<text>"]`;
 
 export interface PhasesArgs {
   action?: string;
@@ -14,6 +14,8 @@ export interface PhasesArgs {
   plan?: string;
   phase?: string;
   decision?: string;
+  /** With retry: the owner's answer to why the phase stopped; the next run follows it. */
+  answer?: string;
   json: boolean;
 }
 
@@ -74,7 +76,7 @@ export async function phasesCommand(args: PhasesArgs, deps: PhasesCommandDeps): 
     if (args.action === "resolve") {
       if (!args.phase) return fail("resolve needs --phase <id>.");
       if (!(HUMAN_DECISIONS as readonly string[]).includes(args.decision ?? "")) return fail(`resolve needs --decision merged|retry|skip, got "${args.decision ?? ""}".`);
-      return summary(await resolvePhase(deps.repoPath, args.phase, args.decision as HumanDecision, deps));
+      return summary(await resolvePhase(deps.repoPath, args.phase, args.decision as HumanDecision, deps, args.answer));
     }
     return fail(`phases needs "run", "status" or "resolve".\n\n${PHASES_USAGE}`);
   } catch (error) {

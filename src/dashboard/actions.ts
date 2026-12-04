@@ -31,7 +31,7 @@ export interface PanelActions {
   /** Starts the pipeline for the project in the background and returns at once. */
   requestChange(input: { project: string; text: string }): Promise<{ started: true }>;
   phaseStatus(project: string): Promise<PhaseRunState | null>;
-  resolvePhase(input: { project: string; phaseId: string; decision: HumanDecision }): Promise<PhaseRunResult>;
+  resolvePhase(input: { project: string; phaseId: string; decision: HumanDecision; answer?: string }): Promise<PhaseRunResult>;
   /** Starts `factory create <id> ... --run-phases` in the background for an approved plan and returns at once. */
   buildApp(input: { id: string; name: string; parent: string; owner: string }): Promise<{ started: true }>;
 }
@@ -79,9 +79,9 @@ export function localActions(deps: LocalActionsDeps): PanelActions {
       return { started: true as const };
     },
     phaseStatus: async (name) => (await deps.phaseStore.load((await project(name)).repoPath)) ?? null,
-    resolvePhase: async ({ project: name, phaseId, decision }) => {
+    resolvePhase: async ({ project: name, phaseId, decision, answer }) => {
       const entry = await project(name);
-      const result = await resolvePhase(entry.repoPath, phaseId, decision, { store: deps.phaseStore, audit: deps.auditFor(entry) });
+      const result = await resolvePhase(entry.repoPath, phaseId, decision, { store: deps.phaseStore, audit: deps.auditFor(entry) }, answer);
       // The decision unblocks the run: build the phases that are left, as `factory phases run` would.
       if (result.status === "pending") deps.spawnFactory(["phases", "run", "--project", name]);
       return result;

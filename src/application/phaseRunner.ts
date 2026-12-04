@@ -52,18 +52,21 @@ export async function runPhases(input: { record: PlanRecord }, deps: PhaseRunner
   if (!saved) await store.save(repoPath, state);
   // A phase left running means a run died halfway: its PR may exist, so a human decides instead of a blind rerun.
   for (const p of state.phases.filter((x) => x.status === "running")) {
-    state = updatePhase(state, p.id, { status: "waiting-human", reason: "interrupted: a previous run did not finish this phase" }, now());
+    const reason = "interrupted: a previous run did not finish this phase";
+    state = updatePhase(state, p.id, { status: "waiting-human", reason, reasons: [reason] }, now());
     await store.save(repoPath, state);
   }
 
   for (let phase = nextPhase(state); phase; phase = nextPhase(state)) {
     const spec = plan.phases.find((p) => p.id === phase!.id)!;
-    state = updatePhase(state, phase.id, { status: "running", reason: undefined }, now());
+    // The owner's answer to the last stop goes with the phase, so the next spec and build follow it.
+    const answer = phase.answer ? { answer: { text: phase.answer.text, reasons: phase.answer.reasons } } : {};
+    state = updatePhase(state, phase.id, { status: "running", reason: undefined, reasons: undefined }, now());
     await store.save(repoPath, state);
 
     let outcome: TaskOutcome;
     try {
-      outcome = await tasks.run({ id: spec.id, title: spec.title, goal: spec.goal, tasks: spec.tasks });
+      outcome = await tasks.run({ id: spec.id, title: spec.title, goal: spec.goal, tasks: spec.tasks, ...answer });
     } catch (error) {
       outcome = { status: "failed", reason: errorText(error), costUsd: 0 };
     }
@@ -74,15 +77,17 @@ export async function runPhases(input: { record: PlanRecord }, deps: PhaseRunner
 
     const decision = mergeDecision(outcome);
     let reason = decision.merge ? undefined : decision.reason;
+    let reasons = decision.merge ? undefined : decision.reasons;
     if (decision.merge) {
       try {
         const opened = outcome as Extract<TaskOutcome, { status: "pr-opened" }>;
         await merger.merge(opened.prUrl, opened.headSha);
       } catch (error) {
         reason = `the merge failed: ${errorText(error)}`;
+        reasons = [reason];
       }
     }
-    state = updatePhase(state, phase.id, reason === undefined ? { ...facts, status: "merged" } : { ...facts, status: "waiting-human", reason }, now());
+    state = updatePhase(state, phase.id, reason === undefined ? { ...facts, status: "merged" } : { ...facts, status: "waiting-human", reason, reasons }, now());
     await store.save(repoPath, state);
     await audit.record({
       taskId: auditId(state, phase.id),
@@ -96,19 +101,24 @@ export async function runPhases(input: { record: PlanRecord }, deps: PhaseRunner
   return { status: runStatus(state), state };
 }
 
-/** The human's decision for a phase that is waiting: merged by hand, retry, or skip. Only a waiting phase can be resolved. */
+/**
+ * The human's decision for a phase that is waiting: merged by hand, retry, or skip. Only a waiting phase can be resolved.
+ * A retry may carry the owner's answer to the causes that stopped it.
+ */
 export async function resolvePhase(
   repoPath: string,
   phaseId: string,
   decision: HumanDecision,
   deps: Pick<PhaseRunnerDeps, "store" | "audit" | "now">,
+  answer?: string,
 ): Promise<PhaseRunResult> {
   const current = await deps.store.load(repoPath);
   if (!current) throw new Error("No phases have run in this project yet.");
   const at = (deps.now ?? (() => new Date()))().toISOString();
-  const state = resolveDecision(current, phaseId, decision, at);
+  const state = resolveDecision(current, phaseId, decision, at, answer);
   await deps.store.save(repoPath, state);
-  await deps.audit.record({ taskId: auditId(state, phaseId), step: "phase:resolved", outcome: "info", detail: { decision } });
+  const text = answer?.trim();
+  await deps.audit.record({ taskId: auditId(state, phaseId), step: "phase:resolved", outcome: "info", detail: text ? { decision, answer: text } : { decision } });
   return { status: runStatus(state), state };
 }
 
