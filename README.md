@@ -161,6 +161,9 @@ owner; the last parent and owner are remembered in the browser) and a "Crear y c
 repository, each phase with its status and PR, and any error, and links to the live runs. While any panel action runs
 (plan, revise, approve, build) its message shows a spinner and the elapsed seconds.
 
+`factory create` for a plan whose build record names another live process refuses to start (exit 1, "A build of plan
+<id> is already running") and leaves the record as it is; a finished build or a dead process does not block it.
+
 ## Build the phases
 
 Once a plan is approved, the factory builds its phases one after another, each through the same pipeline as `run`

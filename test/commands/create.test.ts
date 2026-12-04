@@ -16,6 +16,7 @@ import { ProjectRegistry } from "../../src/adapters/projectRegistry.ts";
 import { approvePlan, startPlan } from "../../src/application/planSession.ts";
 import type { Planner } from "../../src/application/ports.ts";
 import { JsonBuildStatusStore } from "../../src/adapters/buildStatusStore.ts";
+import type { BuildStatus } from "../../src/application/ports.ts";
 import type { PhaseRunResult } from "../../src/application/phaseRunner.ts";
 import { createCommand, type CreateArgs, type CreateCommandDeps } from "../../src/commands/create.ts";
 import { approve } from "../../src/domain/plan.ts";
@@ -268,6 +269,50 @@ describe("factory create --run-phases", () => {
     expect(r.code).toBe(0);
     expect(called).toBe(false);
     expect(await builds().load(id)).toBeUndefined();
+  });
+  describe("while another build of the plan is recorded", () => {
+    const at = new Date().toISOString();
+    const record = (over: Partial<BuildStatus>): BuildStatus => ({ status: "building-phases", project: "other", pid: process.ppid, startedAt: at, updatedAt: at, ...over });
+    const buildJson = (id: string) => readFile(join(dir, "plans", id, "build.json"), "utf8");
+
+    it("refuses a create while a live foreign process owns the record, and leaves the record and the disk untouched", async () => {
+      const id = await approvedPlan();
+      await builds().save(id, record({}));
+      const before = await buildJson(id);
+      const r = await run({ id }, { build: builds() });
+      expect(r.code).toBe(1);
+      expect(r.stderr).toBe(true);
+      expect(r.output).toBe(`A build of plan ${id} is already running (process ${process.ppid}). Wait for it to finish, or stop that process, before running create again. Nothing was written.`);
+      expect(await buildJson(id)).toBe(before);
+      expect(existsSync(join(parent(), "acme-shop"))).toBe(false);
+    });
+
+    it("lets the create started by the panel run: its start record has no process yet", async () => {
+      const id = await approvedPlan();
+      await builds().save(id, record({ status: "starting", pid: undefined }));
+      const r = await run({ id, runPhases: true }, { build: builds(), runPhases: async () => phaseResult("done") });
+      expect(r.code).toBe(0);
+      expect(await builds().load(id)).toMatchObject({ status: "done", project: "acme-shop", pid: process.pid });
+    });
+
+    it("lets a create run again over the record of its own process", async () => {
+      const id = await approvedPlan();
+      await builds().save(id, record({ pid: process.pid }));
+      expect((await run({ id }, { build: builds() })).code).toBe(0);
+    });
+
+    it("is not blocked by a finished build", async () => {
+      const id = await approvedPlan();
+      await builds().save(id, record({ status: "done" }));
+      expect((await run({ id }, { build: builds() })).code).toBe(0);
+    });
+
+    it("is not blocked by a build whose process is gone", async () => {
+      const id = await approvedPlan();
+      const dead = spawnSync(process.execPath, ["-e", ""]).pid!;
+      await builds().save(id, record({ pid: dead }));
+      expect((await run({ id }, { build: builds() })).code).toBe(0);
+    });
   });
 });
 
