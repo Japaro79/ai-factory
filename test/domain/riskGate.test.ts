@@ -44,6 +44,25 @@ describe("classifyRisk", () => {
     expect(result.reasons).toEqual(["diff size 301 lines exceeds 300"]);
   });
 
+  it("leaves generated lock files out of the diff size, in any folder", () => {
+    const locks = ["package-lock.json", "app/pnpm-lock.yaml", "yarn.lock", "go.sum", "Cargo.lock", "poetry.lock", "composer.lock", "npm-shrinkwrap.json"];
+    const result = classifyRisk(
+      {
+        files: [
+          { path: "src/overlay.ts", status: "added", additions: 120, deletions: 0 },
+          ...locks.map((path) => ({ path, status: "modified" as const, additions: 3000, deletions: 100 })),
+        ],
+      },
+      { ...rules, highRiskPaths: [] },
+    );
+    expect(result).toEqual({ level: "low", reasons: [] });
+  });
+
+  it("still counts a lock file toward a high-risk path rule that names it", () => {
+    const result = classifyRisk({ files: [{ path: "pubspec.lock", status: "modified", additions: 4000, deletions: 0 }] }, rules);
+    expect(result.reasons).toEqual(["dependencies: pubspec.lock"]);
+  });
+
   it("is high when a test file is deleted", () => {
     const result = classifyRisk(
       { files: [{ path: "test/widgets/x_test.dart", status: "deleted", additions: 0, deletions: 40 }] },

@@ -361,7 +361,7 @@ A platform without a build command is recorded as `skipped: no build command for
 - `checks.commands`: what must exit 0 after every build round.
 - `specWriter`, `builder`, `reviewers.*`: model, effort and turn limit per role; `builder.allowedBash` is the shell allowlist.
 - `limits`: `maxRounds`, `maxCostUsd` (estimated, at API list prices).
-- `risk`: `highRiskPaths` (glob + reason), `maxLowRiskChangedLines`, `testPathPatterns`.
+- `risk`: `highRiskPaths` (glob + reason), `maxLowRiskChangedLines` (lock files such as `package-lock.json` do not count toward it), `testPathPatterns`.
 
 A full example: [examples/project.json](examples/project.json).
 

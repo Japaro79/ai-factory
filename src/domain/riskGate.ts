@@ -1,6 +1,10 @@
 import picomatch from "picomatch";
 import type { DiffSummary, RiskAssessment, RiskRules, RiskSignal } from "./types.ts";
 
+/** Lock files package managers generate; they can change by thousands of lines for one added dependency. */
+const LOCK_FILES = new Set(["package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "yarn.lock", "go.sum", "cargo.lock", "pubspec.lock", "poetry.lock", "composer.lock", "gemfile.lock"]);
+const isLockFile = (path: string) => LOCK_FILES.has((path.split("/").pop() ?? "").toLowerCase());
+
 /**
  * Deterministic risk gate. Path rules, diff size and deleted tests decide the level.
  * An external signal (e.g. from an agent) can only raise the level, never lower it.
@@ -17,7 +21,8 @@ export function classifyRisk(diff: DiffSummary, rules: RiskRules, signal?: RiskS
     if (rule) reasons.push(`${rule.reason}: ${file.path}`);
   }
 
-  const changedLines = diff.files.reduce((sum, f) => sum + f.additions + f.deletions, 0);
+  // Generated lock files do not count toward the size; a path rule that names them still applies above.
+  const changedLines = diff.files.reduce((sum, f) => (isLockFile(f.path) ? sum : sum + f.additions + f.deletions), 0);
   if (changedLines > rules.maxLowRiskChangedLines) {
     reasons.push(`diff size ${changedLines} lines exceeds ${rules.maxLowRiskChangedLines}`);
   }
