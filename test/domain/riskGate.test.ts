@@ -55,7 +55,25 @@ describe("classifyRisk", () => {
       },
       { ...rules, highRiskPaths: [] },
     );
-    expect(result).toEqual({ level: "low", reasons: [] });
+    expect(result.level).toBe("high");
+    expect(result.reasons).toEqual(locks.map((path) => `dependency lock file changed: ${path}`));
+  });
+
+  it("keeps a lock-file-only change high when no path rule names it, at the root or in a subfolder", () => {
+    for (const path of ["poetry.lock", "app/package-lock.json"]) {
+      const result = classifyRisk(
+        { files: [{ path, status: "modified", additions: 3000, deletions: 100 }] },
+        { ...rules, highRiskPaths: [{ pattern: "package-lock.json", reason: "dependencies" }] },
+      );
+      expect(result).toEqual({ level: "high", reasons: [`dependency lock file changed: ${path}`] });
+    }
+  });
+
+  it("counts look-alike names toward the size", () => {
+    for (const path of ["my-package-lock.json", "go.sum.bak", "package-lock.json.orig", "docs/yarn.lock/notes.md", "PACKAGE-LOCK.JSON"]) {
+      const result = classifyRisk({ files: [{ path, status: "modified", additions: 301, deletions: 0 }] }, { ...rules, highRiskPaths: [] });
+      expect(result.reasons).toEqual(["diff size 301 lines exceeds 300"]);
+    }
   });
 
   it("still counts a lock file toward a high-risk path rule that names it", () => {
