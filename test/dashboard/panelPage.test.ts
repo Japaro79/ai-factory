@@ -23,6 +23,36 @@ describe("panel page", () => {
     expect(html).toContain('<option value="both">');
   });
 
+  it("puts plans, projects and runs in a side navigation before the detail", () => {
+    const side = html.slice(html.indexOf('<aside class="side" id="side"'), html.indexOf("</aside>"));
+    for (const id of ["side-new", "plan-list", "side-projects", "side-runs", "side-toggle"]) {
+      expect(side).toContain(`id="${id}"`);
+    }
+    expect(html.indexOf('id="side"')).toBeLessThan(html.indexOf('id="view"'));
+    expect(html.indexOf('id="side"')).toBeLessThan(html.indexOf('id="new-idea"'));
+  });
+
+  it("shows one view at a time, chosen from the side navigation", () => {
+    expect(html).toMatch(/<div class="app" id="app" data-view="idea">/);
+    for (const view of ["idea", "plan", "project", "run"]) {
+      expect(html).toContain(`[data-view="${view}"]`);
+    }
+    const script = /<script id="panel-script">([\s\S]*?)<\/script>/.exec(html)?.[1] ?? "";
+    expect(script).toContain('setView("plan")');
+    expect(script).toContain('setView("project")');
+  });
+
+  it("folds the side navigation while a run is shown so the assembly line keeps its width", () => {
+    expect(html).toContain(".side.mini");
+    expect(html).toMatch(/classList\.toggle\("mini"/);
+  });
+
+  it("picks runs only from the side navigation, with no run switcher in the top bar", () => {
+    expect(html).not.toContain('id="switch"');
+    expect(html).not.toContain('id="menu"');
+    expect(html).not.toContain('role="menuitem"');
+  });
+
   it("keeps the runs view and its live polling", () => {
     expect(html).toContain('fetch("/api/runs"');
     expect(html).toContain("setInterval(poll, 2000)");
