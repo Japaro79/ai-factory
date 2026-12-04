@@ -94,6 +94,19 @@ describe("localActions", () => {
     await expect(a.phaseStatus("ghost")).rejects.toThrow(/Unknown project/);
   });
 
+  it("continues the phase run after a decision that leaves phases to build, and only then", async () => {
+    const a = actions();
+    const base = { planId: "p1", planVersion: 1 };
+    const waiting = { id: "phase-1", title: "Base", status: "waiting-human" as const, reason: "needs a look", updatedAt: "2026-11-20T10:00:00Z" };
+    const next = { id: "phase-2", title: "More", status: "pending" as const, updatedAt: "2026-11-20T10:00:00Z" };
+    await new JsonPhaseStateStore().save(join(dir, "acme"), { ...base, phases: [waiting, next] });
+    expect((await a.resolvePhase({ project: "acme", phaseId: "phase-1", decision: "merged" })).status).toBe("pending");
+    expect(spawned).toEqual([["phases", "run", "--project", "acme"]]);
+    await new JsonPhaseStateStore().save(join(dir, "acme"), { ...base, phases: [waiting] });
+    expect((await a.resolvePhase({ project: "acme", phaseId: "phase-1", decision: "skip" })).status).toBe("done");
+    expect(spawned).toHaveLength(1);
+  });
+
   describe("buildApp", () => {
     const build = () => new JsonBuildStatusStore(join(dir, "plans"));
     const approved = async (a = actions()) => {

@@ -763,6 +763,8 @@ setInterval(poll, 2000);
             b.addEventListener("click", () => busy(b, "phases-msg", "Resolviendo…", async () => {
               await api("POST", "/api/projects/" + encodeURIComponent(current) + "/phases/" + encodeURIComponent(ph.id) + "/resolve", { decision });
               await loadPhases();
+              // A decision that leaves phases to build starts them in the background; follow them in the plan view.
+              setTimeout(refreshBuild, 4000);
             }));
             row.append(b);
           }

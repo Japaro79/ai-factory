@@ -178,7 +178,7 @@ a failed check, a missing reviewer, a failed merge, or the round or cost limit, 
 `gh pr merge --merge --match-head-commit <sha>` with the commit the checks and reviewers saw, so a commit pushed
 after the review makes the merge fail and the phase wait for you, never merged unreviewed.
 
-The state is kept in `<repo>/.factory/phases.json`. This feature adds no new agent tools.
+The state is kept in `<repo>/.factory/phases.json`. When the app was built from the panel, `phases run` also updates the plan's build record the panel shows. This feature adds no new agent tools.
 
 ## Dashboard and panel
 
@@ -188,7 +188,7 @@ registered project (`/api/runs`, unchanged). The same page is also a panel, so y
 - **New idea**: type the app, pick `pc`, `mobile` or `both`, optionally tick dry-run (offline template, no AI call), and read the plan.
 - **Plan conversation**: revise the plan with text, browse every earlier version, and press **Approve** when it is right.
 - **Projects**: list the registered projects and send a text change request to any of them. It starts `factory run --project <name> --text "<request>"` in the background; follow it in the runs view.
-- **Phases**: see the phases of a project and resolve a phase that stopped in `waiting-human` as `merged`, `retry` or `skip`.
+- **Phases**: see the phases of a project and resolve a phase that stopped in `waiting-human` as `merged`, `retry` or `skip`. A decision that leaves phases to build starts `factory phases run --project <name>` in the background, and the plan view follows it.
 
 The panel only ever listens on `127.0.0.1`. Every request must carry a `Host` of `127.0.0.1:<port>` or `localhost:<port>`. Writes
 must be `POST` with `Content-Type: application/json`, an `Origin` of the same host and port, and the `x-factory-token`

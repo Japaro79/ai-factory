@@ -551,6 +551,7 @@ async function main(): Promise<number> {
         merger: new GhMerger(),
         audit: new JsonlAudit(runsDir),
         readAppPlanId,
+        build: new (await import("./adapters/buildStatusStore.ts")).JsonBuildStatusStore(),
       },
     );
     if (output) (stderr ? console.error : console.log)(output);

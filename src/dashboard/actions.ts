@@ -81,7 +81,10 @@ export function localActions(deps: LocalActionsDeps): PanelActions {
     phaseStatus: async (name) => (await deps.phaseStore.load((await project(name)).repoPath)) ?? null,
     resolvePhase: async ({ project: name, phaseId, decision }) => {
       const entry = await project(name);
-      return resolvePhase(entry.repoPath, phaseId, decision, { store: deps.phaseStore, audit: deps.auditFor(entry) });
+      const result = await resolvePhase(entry.repoPath, phaseId, decision, { store: deps.phaseStore, audit: deps.auditFor(entry) });
+      // The decision unblocks the run: build the phases that are left, as `factory phases run` would.
+      if (result.status === "pending") deps.spawnFactory(["phases", "run", "--project", name]);
+      return result;
     },
     buildApp: async ({ id, name, parent, owner }) => {
       // Claimed before the first await, so two requests at once cannot both pass the running-build check.
