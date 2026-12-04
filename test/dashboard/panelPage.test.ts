@@ -103,6 +103,49 @@ describe("panel page", () => {
     expect(script).toContain("area.value = drafts[key]");
   });
 
+  it("shows a waiting phase's advice as choices, the recommended one marked, rendered only with textContent", () => {
+    const script = /<script id="panel-script">([\s\S]*?)<\/script>/.exec(html)?.[1] ?? "";
+    const box = /function adviceBox\([\s\S]*?\r?\n  \}\r?\n/.exec(script)?.[0] ?? "";
+    expect(box).toContain('input.type = "radio"');
+    expect(box).toContain("i === d.recommended");
+    expect(box).toContain('" (recomendada)"');
+    expect(box).toContain("o.tradeoffs");
+    expect(box).toContain("o.why");
+    expect(box).toContain("O escribe tu propia respuesta abajo.");
+    // No advice (or a failed call): the plain causes and the answer box stay, with a note.
+    expect(box).toContain("ph.adviceError");
+    expect(box).not.toMatch(/innerHTML|outerHTML|insertAdjacentHTML/);
+    expect(script).toContain("row.append(adviceBox(ph, key, area), area);");
+  });
+
+  it("fills the answer box from the chosen options and keeps choices and drafts across the 3 s refresh", () => {
+    const script = /<script id="panel-script">([\s\S]*?)<\/script>/.exec(html)?.[1] ?? "";
+    const fn = /function adviceText\([\s\S]*?\r?\n  \}\r?\n/.exec(script)?.[0] ?? "";
+    const adviceText = new Function(`${fn}; return adviceText;`)() as (a: unknown, p: Record<number, number>) => string;
+    const advice = {
+      decisions: [
+        { question: "¿Qué traductor?", options: [{ label: "Opus-MT", tradeoffs: "local", why: "sin conexión" }, { label: "Bergamot", tradeoffs: "viejo", why: "abandonado" }], recommended: 0 },
+        { question: "¿Dividir la fase?", options: [{ label: "Sí", tradeoffs: "más PRs", why: "cabe en el límite" }, { label: "No", tradeoffs: "un PR grande", why: "más rápido" }], recommended: 0 },
+      ],
+    };
+    expect(adviceText(advice, { 0: 0, 1: 1 })).toBe("¿Qué traductor? → Opus-MT (sin conexión)\n¿Dividir la fase? → No (más rápido)");
+    expect(adviceText(advice, { 1: 0 })).toBe("¿Dividir la fase? → Sí (cabe en el límite)");
+    expect(adviceText(advice, {})).toBe("");
+    const box = /function adviceBox\([\s\S]*?\r?\n  \}\r?\n/.exec(script)?.[0] ?? "";
+    // Choosing fills the answer box and the draft, which the owner can still edit before "Repetir con mi respuesta".
+    expect(box).toContain("area.value = drafts[key] = adviceText(ph.advice, picked)");
+    expect(box).toContain("picks[key]");
+    expect(script).toContain("const picks = {};");
+  });
+
+  it("asks for the advice again with the owner's draft", () => {
+    const script = /<script id="panel-script">([\s\S]*?)<\/script>/.exec(html)?.[1] ?? "";
+    expect(script).toContain('"Pedir consejo otra vez"');
+    expect(script).toContain('"/advice", draft ? { draft } : {}');
+    expect(script).toContain('"Preparando el consejo…"');
+    expect(script).toContain("delete picks[key]");
+  });
+
   it("keeps the panel script valid JavaScript", () => {
     const script = /<script id="panel-script">([\s\S]*?)<\/script>/.exec(html)?.[1] ?? "";
     expect(() => new Function(script)).not.toThrow();

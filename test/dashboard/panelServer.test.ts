@@ -27,6 +27,7 @@ const fake = (): PanelActions => {
     requestChange: rec("requestChange", { started: true }),
     phaseStatus: rec("phaseStatus", null),
     resolvePhase: rec("resolvePhase", { status: "pending" }),
+    advisePhase: rec("advisePhase", { planId: "p1" }),
     buildApp: rec("buildApp", { started: true }),
   } as PanelActions;
 };
@@ -91,6 +92,15 @@ describe("panel server: routes", () => {
     expect(calls.at(-1)).toEqual(["requestChange", { project: "shop", text: "fix the footer" }]);
     expect((await post("/api/projects/shop/phases/p2/resolve", { decision: "retry" })).status).toBe(200);
     expect(calls.at(-1)).toEqual(["resolvePhase", { project: "shop", phaseId: "p2", decision: "retry" }]);
+  });
+
+  it("asks for a waiting phase's advice again, with the owner's draft, and refuses a draft that is not text or too long", async () => {
+    expect((await post("/api/projects/shop/phases/p2/advice", {})).status).toBe(200);
+    expect(calls.at(-1)).toEqual(["advisePhase", { project: "shop", phaseId: "p2" }]);
+    expect((await post("/api/projects/shop/phases/p2/advice", { draft: "sin servicios externos" })).status).toBe(200);
+    expect(calls.at(-1)).toEqual(["advisePhase", { project: "shop", phaseId: "p2", draft: "sin servicios externos" }]);
+    for (const bad of [{ draft: 1 }, { draft: "x".repeat(4001) }, { other: "x" }]) expect((await post("/api/projects/shop/phases/p2/advice", bad)).status).toBe(400);
+    expect((await post("/api/projects/shop/phases/p2/advice", {}, { "x-factory-token": "bad" })).status).toBe(403);
   });
 
   it("passes the owner's answer with a resolve, and refuses one that is not text or too long", async () => {

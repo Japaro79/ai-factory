@@ -3,9 +3,9 @@ import { isAbsolute } from "node:path";
 import { isBuildActive, recordBuild } from "../application/buildStatus.ts";
 import { OWNER_RULE } from "../application/createProject.ts";
 import type { PhaseRunResult } from "../application/phaseRunner.ts";
-import { resolvePhase } from "../application/phaseRunner.ts";
+import { advisePhase, resolvePhase } from "../application/phaseRunner.ts";
 import { approvePlan, loadPlan, revisePlan, startPlan, type PlanDeps } from "../application/planSession.ts";
-import type { AuditLog, BuildStatus, BuildStatusStore, PhaseStateStore, PlanStore, Planner } from "../application/ports.ts";
+import type { AuditLog, BuildStatus, BuildStatusStore, PhaseAdvisor, PhaseStateStore, PlanStore, Planner } from "../application/ports.ts";
 import type { HumanDecision, PhaseRunState } from "../domain/phases.ts";
 import type { PlanRecord, Platform } from "../domain/plan.ts";
 import { validateProjectName } from "../domain/scaffold.ts";
@@ -32,6 +32,8 @@ export interface PanelActions {
   requestChange(input: { project: string; text: string }): Promise<{ started: true }>;
   phaseStatus(project: string): Promise<PhaseRunState | null>;
   resolvePhase(input: { project: string; phaseId: string; decision: HumanDecision; answer?: string }): Promise<PhaseRunResult>;
+  /** Asks the factory again for advice on a waiting phase, with the owner's draft answer; a failed call is saved, not thrown. */
+  advisePhase(input: { project: string; phaseId: string; draft?: string }): Promise<PhaseRunState>;
   /** Starts `factory create <id> ... --run-phases` in the background for an approved plan and returns at once. */
   buildApp(input: { id: string; name: string; parent: string; owner: string }): Promise<{ started: true }>;
 }
@@ -43,6 +45,8 @@ export interface LocalActionsDeps {
   build: BuildStatusStore;
   /** The offline planner when `dryRun`, the Claude one otherwise. */
   planner(opts: { dryRun: boolean }): Planner | Promise<Planner>;
+  /** The advisor for a waiting phase (one capped AI call). */
+  advisor(): PhaseAdvisor | Promise<PhaseAdvisor>;
   auditFor(project: ProjectEntry): AuditLog;
   /** Starts `factory <args>` as a detached child of this runtime, without a shell. */
   spawnFactory(args: string[]): void;
@@ -85,6 +89,10 @@ export function localActions(deps: LocalActionsDeps): PanelActions {
       // The decision unblocks the run: build the phases that are left, as `factory phases run` would.
       if (result.status === "pending") deps.spawnFactory(["phases", "run", "--project", name]);
       return result;
+    },
+    advisePhase: async ({ project: name, phaseId, draft }) => {
+      const entry = await project(name);
+      return advisePhase(entry.repoPath, phaseId, { store: deps.phaseStore, audit: deps.auditFor(entry), advisor: await deps.advisor(), plans: deps.plans }, draft);
     },
     buildApp: async ({ id, name, parent, owner }) => {
       // Claimed before the first await, so two requests at once cannot both pass the running-build check.

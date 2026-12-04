@@ -88,6 +88,12 @@ const ROUTES: Route[] = [
     schema: z.strictObject({ decision: z.enum(HUMAN_DECISIONS as [string, ...string[]]), answer: z.string().max(4000).optional() }),
     run: (a, [project, phaseId], b) => a.resolvePhase({ project: project!, phaseId: phaseId!, decision: b.decision, ...(b.answer === undefined ? {} : { answer: b.answer }) }),
   },
+  {
+    method: "POST",
+    pattern: /^\/api\/projects\/([^/]+)\/phases\/([^/]+)\/advice$/,
+    schema: z.strictObject({ draft: z.string().max(4000).optional() }),
+    run: (a, [project, phaseId], b) => a.advisePhase({ project: project!, phaseId: phaseId!, ...(b.draft === undefined ? {} : { draft: b.draft }) }),
+  },
 ];
 
 /** A refusal that is shown to the caller as `{ error }` with its status. */

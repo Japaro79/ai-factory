@@ -192,6 +192,12 @@ decide, and the merge policy stays in code. If the call fails or goes over its c
 its plain causes and the error is kept as `adviceError`. Any decision, and the next run of the phase, drops the old
 advice.
 
+In the panel's phases view, a waiting phase shows the advice under its causes: each decision with its options as
+choices, the recommended one marked "(recomendada)". Choosing options fills the answer box, one line per decision, and
+you can edit it or write your own before "Repetir con mi respuesta". "Pedir consejo otra vez" asks for new advice with
+what the box holds (`POST /api/projects/<name>/phases/<id>/advice`, optional `draft` up to 4000 characters). A decision
+you take while the advice is being prepared wins: the late advice is dropped.
+
 The state is kept in `<repo>/.factory/phases.json`. When the app was built from the panel, `phases run` also updates the plan's build record the panel shows. This feature adds no new agent tools.
 
 ## Dashboard and panel

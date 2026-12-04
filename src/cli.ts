@@ -410,6 +410,7 @@ async function main(): Promise<number> {
         dryRun
           ? new (await import("./adapters/offlinePlanner.ts")).OfflinePlanner()
           : new (await import("./adapters/claudePlanner.ts")).ClaudePlanner({ model: DEFAULT_PLANNER_MODEL, effort: DEFAULT_PLANNER_EFFORT, maxTurns: 6 }),
+      advisor: async () => new (await import("./adapters/claudeAdvisor.ts")).ClaudeAdvisor(),
       auditFor: (project) => new JsonlAudit(runsDirFor(project.configPath)),
       spawnFactory: spawnFactoryCli(fileURLToPath(import.meta.url), process.cwd()),
       memory: new JsonlMemory(),
