@@ -1,4 +1,5 @@
-import { addVersion, approve, latestVersion, planId, validatePlan, type Plan, type PlanRecord, type Platform } from "../domain/plan.ts";
+import { addVersion, approve, findVersion, latestVersion, planId, validatePlan, type Plan, type PlanRecord, type Platform } from "../domain/plan.ts";
+import { BUILDABLE_STACKS, isBuildableStack } from "../domain/scaffold.ts";
 import type { Lesson } from "../domain/types.ts";
 import { AgentFailure, type AgentResult, type AuditLog, type Memory, type PlanStore, type Planner } from "./ports.ts";
 
@@ -89,6 +90,14 @@ export async function revisePlan(input: { id: string; feedback: string }, deps: 
 /** Approves a version (the latest by default). */
 export async function approvePlan(input: { id: string; version?: number }, deps: Omit<PlanDeps, "planner">): Promise<PlanRecord> {
   const saved = approve(await loadPlan(deps.store, input.id), input.version);
+  const stack = findVersion(saved, saved.approvedVersion!)!.plan.stack.name;
+  if (!isBuildableStack(stack)) {
+    const names = BUILDABLE_STACKS.map((s) => s.name).join(", ");
+    throw new Error(
+      `Plan ${saved.id} v${saved.approvedVersion} uses the stack "${stack}", which the factory cannot build yet (it builds: ${names}). ` +
+        `Ask for one of them with: factory plan revise ${saved.id} --text "<feedback>"`,
+    );
+  }
   await deps.store.save(saved);
   await record(deps, saved.id, "plan-approve", "ok", { detail: { version: saved.approvedVersion } });
   return saved;

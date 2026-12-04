@@ -104,7 +104,9 @@ factory --version                                             print the installe
 
 Describe an app in plain text and say where it runs (`pc`, `mobile` or `both`). You never pick the technology: the
 planner proposes a justified stack, the screens and features, the data, the phases and the risks. Refine the plan in
-text until you approve it; every version is kept.
+text until you approve it; every version is kept. The planner only picks a stack the factory can build (TypeScript +
+Node.js, TypeScript + Expo (React Native) or TypeScript + Electron), and `plan approve` refuses a version whose stack
+is any other, naming the stack and how to revise it.
 
 ```
 factory plan new --platform <pc|mobile|both> --text "<idea>" [--dry-run] [--json]   propose plan v1

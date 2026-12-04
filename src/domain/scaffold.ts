@@ -28,6 +28,16 @@ export function validateProjectName(name: string): void {
 const json = (value: unknown) => `${JSON.stringify(value, null, 2)}\n`;
 const fence = (lines: string[]) => ["```", ...lines, "```"];
 
+/** The stacks `factory create` has a template for, so a plan with one of them can be created and built. */
+export const BUILDABLE_STACKS: readonly { name: string; use: string }[] = [
+  { name: "TypeScript + Node.js", use: "command-line tools, servers and libraries" },
+  { name: "TypeScript + Expo (React Native)", use: "mobile apps for Android and iOS" },
+  { name: "TypeScript + Electron", use: "desktop apps for Windows, macOS and Linux" },
+];
+
+/** Whether `factory create` has a template for this stack; any other stack would get only a README and a .gitignore. */
+export const isBuildableStack = (stackName: string) => templateOf(stackName) !== "generic";
+
 function templateOf(stackName: string): Scaffold["template"] {
   const s = stackName.toLowerCase();
   if (/\b(expo|react native|react-native)\b/.test(s)) return "expo";
