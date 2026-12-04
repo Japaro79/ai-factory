@@ -28,7 +28,8 @@ describe("the factory command run from a folder outside the checkout", () => {
     );
     const [, ...args] = factoryCommand(home);
     const run = spawnSync(process.execPath, [...args.slice(0, -1), probe], { cwd: elsewhere, encoding: "utf8" });
-    expect(run.stderr).toBe("");
+    // Node may print its own warnings here (22 warns that SQLite is experimental); only the JSX failure matters.
+    expect(run.stderr).not.toContain("React is not defined");
     expect(run.status).toBe(0);
     expect(run.stdout.trim()).toBe("automatic");
   });
