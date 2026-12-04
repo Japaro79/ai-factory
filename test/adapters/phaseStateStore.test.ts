@@ -124,6 +124,25 @@ describe("JsonPhaseStateStore.update", () => {
     expect((await store.update(repo, bump))?.planVersion).toBe(state.planVersion + 1);
   });
 
+  it("tries to create the lock again after taking over a stale one even when the wait has already run out", async () => {
+    const store = new JsonPhaseStateStore({ lockWaitMs: -1, staleLockMs: 1000 });
+    await store.save(repo, state);
+    const lock = join(repo, ".factory", "phases.json.lock");
+    await writeFile(lock, "12345", "utf8");
+    const old = new Date(Date.now() - 5000);
+    await utimes(lock, old, old);
+    expect((await store.update(repo, bump))?.planVersion).toBe(state.planVersion + 1);
+  });
+
+  it("still fails promptly on a fresh lock when the wait is already over", async () => {
+    const store = new JsonPhaseStateStore({ lockWaitMs: -1, staleLockMs: 60_000 });
+    await store.save(repo, state);
+    const lock = join(repo, ".factory", "phases.json.lock");
+    await writeFile(lock, "other", "utf8");
+    await expect(store.update(repo, bump)).rejects.toMatchObject({ name: "LockTimeoutError" });
+    expect(await readFile(lock, "utf8")).toBe("other");
+  });
+
   it("lets many saves run at once in one process without their temp files colliding", async () => {
     const store = new JsonPhaseStateStore();
     await Promise.all(Array.from({ length: 10 }, (_, i) => store.save(repo, { ...state, planVersion: i + 1 })));
