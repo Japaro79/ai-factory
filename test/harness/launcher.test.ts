@@ -6,7 +6,7 @@ import { delimiter, dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { Backups } from "../../src/harness/backups.ts";
 import { runDoctor } from "../../src/harness/doctor.ts";
-import { launcherStep, type LauncherEnv } from "../../src/harness/launcher.ts";
+import { launcherCheck, launcherStep, type LauncherEnv } from "../../src/harness/launcher.ts";
 import { setupAgents } from "../../src/harness/setup.ts";
 
 const windows = process.platform === "win32";
@@ -394,6 +394,91 @@ describe("setup doctor (S6, S7)", () => {
     const check = await doctor(launcherEnv(shadow, bin(".local", "bin")));
     expect(check?.status).toBe("warn");
     expect(check?.detail).toContain("not the factory launcher");
+  });
+});
+
+describe("setup doctor with the package manager's own shim first on PATH", () => {
+  const PACKAGE = "@acme/ai-factory";
+  // An installed package (dist/cli.js, no src) under an npm-style prefix.
+  async function npmPackage(prefixFolder: string, nodeModules: string, name = PACKAGE) {
+    const pkg = join(nodeModules, ...name.split("/"));
+    await mkdir(join(pkg, "dist"), { recursive: true });
+    await writeFile(join(pkg, "package.json"), JSON.stringify({ name, version: "1.0.0", bin: { factory: "dist/cli.js" } }));
+    await writeFile(join(pkg, "dist", "cli.js"), "console.log('factory');\n");
+    await mkdir(prefixFolder, { recursive: true });
+    return pkg;
+  }
+  const cmdShim = (ref: string) =>
+    ["@ECHO off", "GOTO start", ":find_dp0", "SET dp0=%~dp0", "EXIT /b", ":start", "SETLOCAL", "CALL :find_dp0", "", `endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\\${ref}" %*`, ""].join("\r\n");
+  const shShim = (ref: string) => `#!/bin/sh\nbasedir=$(dirname "$0")\nexec node  "$basedir/${ref.replace(/\\/g, "/")}" "$@"\n`;
+  const warning = (file: string) => ({ status: "warn", detail: `${file} comes first on PATH and is not the factory launcher; remove it or put the launcher folder first` });
+
+  it.skipIf(!windows)("is ok when factory.cmd is npm's shim for the installed package", async () => {
+    const prefix = join(root, "npm-prefix");
+    const pkg = await npmPackage(prefix, join(prefix, "node_modules"));
+    const shim = join(prefix, "factory.cmd");
+    await writeFile(shim, cmdShim("node_modules\\@acme\\ai-factory\\dist\\cli.js"));
+    await writeFile(join(prefix, "factory"), shShim("node_modules/@acme/ai-factory/dist/cli.js"));
+    const check = await launcherCheck(home, pkg, launcherEnv(prefix));
+    expect(check.status).toBe("ok");
+    expect(check.detail).toContain(shim);
+    expect(check.detail).toContain("package manager");
+  });
+
+  it.skipIf(windows)("is ok when factory is npm's symlink to the installed package's bin file", async () => {
+    const prefix = join(root, "npm-prefix");
+    const pkg = await npmPackage(join(prefix, "bin"), join(prefix, "lib", "node_modules"));
+    const link = join(prefix, "bin", "factory");
+    await symlink(join(pkg, "dist", "cli.js"), link);
+    const check = await launcherCheck(home, pkg, launcherEnv(join(prefix, "bin")));
+    expect(check.status).toBe("ok");
+    expect(check.detail).toContain(link);
+    expect(check.detail).toContain("package manager");
+  });
+
+  it("keeps the warning for a foreign factory file that does not reference the package", async () => {
+    const prefix = join(root, "npm-prefix");
+    const pkg = await npmPackage(prefix, join(prefix, "node_modules"));
+    const file = join(prefix, windows ? "factory.cmd" : "factory");
+    await writeFile(file, windows ? "@echo other\r\n" : "#!/bin/sh\necho other\n");
+    if (!windows) await chmod(file, 0o755);
+    expect(await launcherCheck(home, pkg, launcherEnv(prefix))).toEqual(warning(file));
+  });
+
+  it("keeps the warning for a shim that runs a different package or another install path", async () => {
+    const prefix = join(root, "npm-prefix");
+    const pkg = await npmPackage(prefix, join(prefix, "node_modules"));
+    const otherPkg = await npmPackage(join(root, "other-prefix"), join(root, "other-prefix", "node_modules"), "@someone/else");
+    const file = join(prefix, windows ? "factory.cmd" : "factory");
+    if (windows) {
+      await writeFile(file, cmdShim("node_modules\\@someone\\else\\dist\\cli.js"));
+      expect(await launcherCheck(home, pkg, launcherEnv(prefix))).toEqual(warning(file));
+      await writeFile(file, cmdShim("..\\other-prefix\\node_modules\\@acme\\ai-factory\\dist\\cli.js"));
+    } else {
+      await mkdir(join(prefix, "bin"), { recursive: true });
+      const link = join(prefix, "bin", "factory");
+      await symlink(join(otherPkg, "dist", "cli.js"), link);
+      expect(await launcherCheck(home, pkg, launcherEnv(join(prefix, "bin")))).toEqual(warning(link));
+      return;
+    }
+    expect(await launcherCheck(home, pkg, launcherEnv(prefix))).toEqual(warning(file));
+  });
+
+  it("keeps the warning when the home is not an installed package, even with an npm-looking shim", async () => {
+    const prefix = join(root, "npm-prefix");
+    const pkg = await npmPackage(prefix, join(prefix, "node_modules"));
+    await mkdir(join(pkg, "src"), { recursive: true });
+    await writeFile(join(pkg, "src", "cli.ts"), "export {};\n");
+    let file: string;
+    if (windows) {
+      file = join(prefix, "factory.cmd");
+      await writeFile(file, cmdShim("node_modules\\@acme\\ai-factory\\dist\\cli.js"));
+    } else {
+      await mkdir(join(prefix, "bin"), { recursive: true });
+      file = join(prefix, "bin", "factory");
+      await symlink(join(pkg, "dist", "cli.js"), file);
+    }
+    expect(await launcherCheck(home, pkg, launcherEnv(windows ? prefix : join(prefix, "bin")))).toEqual(warning(file));
   });
 });
 

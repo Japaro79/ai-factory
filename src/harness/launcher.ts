@@ -1,9 +1,9 @@
 import { createHash } from "node:crypto";
-import { chmod, lstat, mkdir, readFile, rm, writeFile } from "node:fs/promises";
-import { posix, win32 } from "node:path";
+import { chmod, lstat, mkdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { join, posix, win32 } from "node:path";
 import { pathEntryFolders, resolveOnPath } from "../adapters/commandRunner.ts";
 import type { Backups } from "./backups.ts";
-import { factoryCommand } from "./install.ts";
+import { factoryCommand, isPackagedHome } from "./install.ts";
 
 /**
  * The `factory` command: a small launcher in a folder on PATH that runs this checkout, so factory works from any
@@ -221,6 +221,42 @@ export async function launcherStep(step: LauncherStep): Promise<boolean> {
   return false;
 }
 
+const samePath = async (a: string, b: string, platform: NodeJS.Platform) => {
+  const api = apiOf(platform);
+  const norm = (p: string) => (platform === "win32" ? api.normalize(p).toLowerCase() : api.normalize(p));
+  if (norm(a) === norm(b)) return true;
+  try {
+    return norm(await realpath(a)) === norm(await realpath(b));
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * Whether `found` is the package manager's own shim for the installed package at `factoryHome`: only for a packaged
+ * home, and only when the shim provably runs the bin file named by that package's package.json. POSIX: a symlink that
+ * resolves to the bin file. Windows: a shim (.cmd, .ps1 or sh) whose every reference to a file next to it, resolved
+ * from the shim's folder, is that bin file. Anything else is not tied to this installation.
+ */
+async function isPackageManagerShim(found: string, factoryHome: string, launcher: LauncherEnv): Promise<boolean> {
+  if (!isPackagedHome(factoryHome)) return false;
+  try {
+    const manifest = JSON.parse(await readFile(join(factoryHome, "package.json"), "utf8")) as { bin?: string | Record<string, string> };
+    const binPath = typeof manifest.bin === "string" ? manifest.bin : manifest.bin?.factory;
+    if (typeof binPath !== "string" || !binPath) return false;
+    const bin = join(factoryHome, binPath);
+    if (launcher.platform !== "win32") return (await lstat(found)).isSymbolicLink() && (await samePath(found, bin, launcher.platform));
+    const text = await readFile(found, "utf8");
+    // npm's .cmd writes "%dp0%\<path>", its .ps1 and sh shims "$basedir/<path>"; node.exe next to the shim is its own runtime.
+    const refs = [...text.matchAll(/(?:%dp0%|\$basedir)[\\/]+([^"\r\n%]+)"/gi)].map((m) => m[1]!).filter((r) => r.toLowerCase() !== "node.exe");
+    if (!refs.length) return false;
+    for (const ref of refs) if (!(await samePath(win32.resolve(win32.dirname(found), ref), bin, "win32"))) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** The doctor's read-only verdict: ok when `factory` on PATH is our up-to-date launcher, else a warning with the remedy. */
 export async function launcherCheck(home: string, factoryHome: string, launcher: LauncherEnv): Promise<{ status: "ok" | "warn"; detail: string }> {
   const api = apiOf(launcher.platform);
@@ -239,7 +275,10 @@ export async function launcherCheck(home: string, factoryHome: string, launcher:
       ? { status: "warn", detail: `installed, but its folder is not on PATH; add it to PATH (default ${folder})` }
       : { status: "warn", detail: `missing; ${sync}` };
   }
-  if ((await inspect(found)).state === "foreign") return { status: "warn", detail: `${found} comes first on PATH and is not the factory launcher; remove it or put the launcher folder first` };
+  if ((await inspect(found)).state === "foreign") {
+    if (await isPackageManagerShim(found, factoryHome, launcher)) return { status: "ok", detail: `${found} is the package manager's shim for the installed package in ${factoryHome}` };
+    return { status: "warn", detail: `${found} comes first on PATH and is not the factory launcher; remove it or put the launcher folder first` };
+  }
   let modified = false;
   let stale = false;
   let foreign: string | undefined;
