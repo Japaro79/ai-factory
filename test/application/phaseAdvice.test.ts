@@ -1,0 +1,174 @@
+import { describe, expect, it } from "vitest";
+import { advisePhase, resolvePhase, runPhases } from "../../src/application/phaseRunner.ts";
+import { AgentFailure, type AuditEvent, type PhaseAdvisor, type PhaseStateStore, type PlanStore } from "../../src/application/ports.ts";
+import { adviceProblem, type AdviceDecision, type PhaseRunState } from "../../src/domain/phases.ts";
+import { approve, type PlanRecord } from "../../src/domain/plan.ts";
+import { REVIEW_LENSES, type TaskOutcome } from "../../src/domain/types.ts";
+import { plan } from "../domain/planFixture.ts";
+
+const NOW = new Date("2030-01-01T00:00:00.000Z");
+const record: PlanRecord = approve({
+  id: "p-tr",
+  idea: "un traductor en pantalla",
+  platform: "pc",
+  status: "draft",
+  versions: [{ version: 1, plan: plan({ phases: [{ id: "p1", title: "One", goal: "g1", tasks: ["a"] }, { id: "p2", title: "Two", goal: "g2", tasks: [] }] }), request: "x", createdAt: NOW.toISOString() }],
+});
+
+type Opened = Extract<TaskOutcome, { status: "pr-opened" }>;
+const opened = (level: "low" | "high"): Opened => ({
+  status: "pr-opened",
+  prUrl: "https://github.com/acme/tr/pull/1",
+  headSha: "abc1234",
+  approved: true,
+  risk: { level, reasons: level === "high" ? ["adds dependencies", "uses an external service"] : [] },
+  rounds: 1,
+  costUsd: 2,
+  checksPassed: true,
+  verdicts: REVIEW_LENSES.map((lens) => ({ lens, summary: "ok", findings: [] })),
+  missingLenses: [],
+});
+
+const DECISIONS: AdviceDecision[] = [
+  {
+    question: "¿Qué traductor usar?",
+    options: [
+      { label: "transformers.js con Opus-MT", tradeoffs: "local y sin conexión; descarga el modelo", why: "cumple «sin servicios externos»" },
+      { label: "Bergamot", tradeoffs: "local; paquete sin cambios desde 2022", why: "funciona, pero está abandonado" },
+    ],
+    recommended: 0,
+  },
+];
+
+class FakeAdvisor implements PhaseAdvisor {
+  calls: Parameters<PhaseAdvisor["advise"]>[0][] = [];
+  constructor(private readonly reply: (() => Promise<{ decisions: AdviceDecision[] }>) | Error) {}
+  async advise(input: Parameters<PhaseAdvisor["advise"]>[0]) {
+    this.calls.push(input);
+    if (this.reply instanceof Error) throw this.reply;
+    return { output: await this.reply(), costUsd: 0.12, model: "m-advice" };
+  }
+}
+class MemStore implements PhaseStateStore {
+  state?: PhaseRunState;
+  async load() {
+    return this.state;
+  }
+  async save(_repo: string, s: PhaseRunState) {
+    this.state = structuredClone(s);
+  }
+}
+const plans: PlanStore = { save: async () => undefined, load: async (id) => (id === record.id ? record : undefined), list: async () => [record] };
+
+const setup = (outcomes: TaskOutcome[], advisor?: PhaseAdvisor) => {
+  const store = new MemStore();
+  const events: AuditEvent[] = [];
+  let i = 0;
+  const deps = {
+    tasks: { run: async () => outcomes[i++]! },
+    merger: { merge: async () => undefined },
+    store,
+    audit: { record: async (e: AuditEvent) => void events.push(e) },
+    repoPath: "/repo/tr",
+    now: () => NOW,
+    ...(advisor ? { advisor } : {}),
+  };
+  return { store, events, deps };
+};
+
+describe("advice for a waiting phase", () => {
+  it("asks the advisor once with the causes, the idea and the phase, and stores the advice with its cost", async () => {
+    const advisor = new FakeAdvisor(async () => ({ decisions: DECISIONS }));
+    const t = setup([opened("high")], advisor);
+    const result = await runPhases({ record }, t.deps);
+    expect(result.status).toBe("waiting-human");
+    expect(advisor.calls).toEqual([
+      { idea: "un traductor en pantalla", phase: { id: "p1", title: "One", goal: "g1", tasks: ["a"] }, reasons: ["high risk: adds dependencies", "high risk: uses an external service"] },
+    ]);
+    const p1 = t.store.state!.phases[0]!;
+    expect(p1).toMatchObject({ status: "waiting-human", advice: { decisions: DECISIONS, costUsd: 0.12, model: "m-advice", at: NOW.toISOString() } });
+    expect(p1.adviceError).toBeUndefined();
+    expect(result.state.phases[0]!.advice?.decisions).toEqual(DECISIONS);
+    expect(t.events.find((e) => e.step === "phase:advice")).toMatchObject({ taskId: "phase-p-tr-p1", outcome: "ok", costUsd: 0.12, model: "m-advice" });
+  });
+
+  it("never asks for advice when the phase merges", async () => {
+    const advisor = new FakeAdvisor(async () => ({ decisions: DECISIONS }));
+    const t = setup([opened("low"), opened("low")], advisor);
+    expect((await runPhases({ record }, t.deps)).status).toBe("done");
+    expect(advisor.calls).toEqual([]);
+  });
+
+  it("falls back to the plain causes when the advice call fails, recording the error and what it cost", async () => {
+    const t = setup([opened("high")], new FakeAdvisor(new AgentFailure("agent ended with error_max_budget_usd", 0.5)));
+    const result = await runPhases({ record }, t.deps);
+    expect(result.status).toBe("waiting-human");
+    const p1 = t.store.state!.phases[0]!;
+    expect(p1.status).toBe("waiting-human");
+    expect(p1.reasons).toEqual(["high risk: adds dependencies", "high risk: uses an external service"]);
+    expect(p1.advice).toBeUndefined();
+    expect(p1.adviceError).toBe("agent ended with error_max_budget_usd");
+    expect(t.events.find((e) => e.step === "phase:advice")).toMatchObject({ outcome: "error", costUsd: 0.5, detail: { error: "agent ended with error_max_budget_usd" } });
+  });
+
+  it("treats advice that breaks the rules (one option, recommendation out of range) as a failed call", async () => {
+    const bad: AdviceDecision[] = [{ question: "¿?", options: [DECISIONS[0]!.options[0]!], recommended: 3 }];
+    const t = setup([opened("high")], new FakeAdvisor(async () => ({ decisions: bad })));
+    await runPhases({ record }, t.deps);
+    const p1 = t.store.state!.phases[0]!;
+    expect(p1.advice).toBeUndefined();
+    expect(p1.adviceError).toMatch(/2 to 4 options/);
+  });
+
+  it("asks again on demand with the owner's draft, replacing the stored advice", async () => {
+    const first = setup([opened("high")], new FakeAdvisor(async () => ({ decisions: DECISIONS })));
+    await runPhases({ record }, first.deps);
+    const again: AdviceDecision[] = [{ ...DECISIONS[0]!, recommended: 1 }];
+    const advisor = new FakeAdvisor(async () => ({ decisions: again }));
+    const result = await advisePhase("/repo/tr", "p1", { store: first.store, audit: first.deps.audit, advisor, plans, now: () => NOW }, "nada de servicios externos");
+    expect(advisor.calls[0]).toMatchObject({ idea: "un traductor en pantalla", reasons: ["high risk: adds dependencies", "high risk: uses an external service"], draft: "nada de servicios externos" });
+    expect(result.phases[0]!.advice?.decisions).toEqual(again);
+    expect(first.store.state!.phases[0]!.advice?.decisions).toEqual(again);
+  });
+
+  it("refuses to advise a phase that is not waiting for the owner", async () => {
+    const t = setup([opened("high")], new FakeAdvisor(async () => ({ decisions: DECISIONS })));
+    await runPhases({ record }, t.deps);
+    await expect(advisePhase("/repo/tr", "p2", { store: t.store, audit: t.deps.audit, advisor: new FakeAdvisor(async () => ({ decisions: DECISIONS })), plans }))
+      .rejects.toThrow(/p2.*pending, not waiting-human/);
+  });
+
+  it("keeps a decision the owner took while the advice was being prepared, and drops that late advice", async () => {
+    let t!: ReturnType<typeof setup>;
+    const advisor = new FakeAdvisor(async () => {
+      await resolvePhase("/repo/tr", "p1", "skip", t.deps);
+      return { decisions: DECISIONS };
+    });
+    t = setup([opened("high")], advisor);
+    const result = await runPhases({ record }, t.deps);
+    expect(t.store.state!.phases[0]).toMatchObject({ status: "skipped" });
+    expect(t.store.state!.phases[0]!.advice).toBeUndefined();
+    expect(result.state.phases[0]!.status).toBe("skipped");
+    expect(t.events.find((e) => e.step === "phase:advice")).toMatchObject({ outcome: "info", costUsd: 0.12, detail: { dropped: "the phase changed while the advice was prepared" } });
+  });
+
+  it("drops the advice once the owner decides", async () => {
+    const t = setup([opened("high")], new FakeAdvisor(async () => ({ decisions: DECISIONS })));
+    await runPhases({ record }, t.deps);
+    const { state } = await resolvePhase("/repo/tr", "p1", "retry", t.deps, "usa Opus-MT");
+    expect(state.phases[0]!.advice).toBeUndefined();
+    expect(state.phases[0]!.adviceError).toBeUndefined();
+  });
+});
+
+describe("adviceProblem", () => {
+  it("accepts one or more decisions with 2 to 4 options and a recommendation among them", () => {
+    expect(adviceProblem(DECISIONS)).toBeUndefined();
+  });
+  it("names what is wrong", () => {
+    const five = Array.from({ length: 5 }, () => DECISIONS[0]!.options[0]!);
+    expect(adviceProblem([])).toMatch(/no decision/);
+    expect(adviceProblem([{ ...DECISIONS[0]!, options: five }])).toMatch(/2 to 4 options/);
+    expect(adviceProblem([{ ...DECISIONS[0]!, recommended: 2 }])).toMatch(/recommend/);
+  });
+});

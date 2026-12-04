@@ -4,6 +4,22 @@ import { z } from "zod";
 import type { PhaseStateStore } from "../application/ports.ts";
 import type { PhaseRunState } from "../domain/phases.ts";
 
+/** One decision of the factory's advice: 2 to 4 options and the index of the recommended one. */
+export const adviceDecisionSchema = z
+  .object({
+    question: z.string().min(1),
+    options: z.array(z.object({ label: z.string().min(1), tradeoffs: z.string(), why: z.string() })).min(2).max(4),
+    recommended: z.number().int().min(0),
+  })
+  .refine((d) => d.recommended < d.options.length, "the recommended option must be one of the options");
+
+const adviceSchema = z.object({
+  decisions: z.array(adviceDecisionSchema).min(1),
+  costUsd: z.number(),
+  model: z.string(),
+  at: z.string(),
+});
+
 const stateSchema = z.object({
   planId: z.string().min(1),
   planVersion: z.number().int().min(1),
@@ -16,6 +32,8 @@ const stateSchema = z.object({
       reason: z.string().optional(),
       reasons: z.array(z.string()).optional(),
       answer: z.object({ text: z.string().min(1), reasons: z.array(z.string()), at: z.string() }).optional(),
+      advice: adviceSchema.optional(),
+      adviceError: z.string().optional(),
       risk: z.enum(["low", "high"]).optional(),
       rounds: z.number().optional(),
       costUsd: z.number().optional(),

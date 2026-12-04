@@ -38,6 +38,32 @@ describe("JsonPhaseStateStore", () => {
     expect(await store.load(repo)).toEqual(answered);
   });
 
+  it("keeps a waiting phase's advice and an advice error, and still loads a file written before advice existed", async () => {
+    const store = new JsonPhaseStateStore();
+    const options = [
+      { label: "Opus-MT", tradeoffs: "local", why: "offline" },
+      { label: "Bergamot", tradeoffs: "stale", why: "abandoned" },
+    ];
+    const advised: PhaseRunState = {
+      ...state,
+      phases: [
+        { ...state.phases[0]!, advice: { decisions: [{ question: "Which translator?", options, recommended: 0 }], costUsd: 0.12, model: "m", at: "2030-01-02T00:00:00.000Z" } },
+        { ...state.phases[0]!, id: "p2", adviceError: "agent ended with error_max_budget_usd" },
+      ],
+    };
+    await store.save(repo, advised);
+    expect(await store.load(repo)).toEqual(advised);
+    await writeFile(join(repo, ".factory", "phases.json"), JSON.stringify(state), "utf8");
+    expect(await store.load(repo)).toEqual(state);
+  });
+
+  it("refuses stored advice with fewer than 2 options", async () => {
+    await mkdir(join(repo, ".factory"));
+    const bad = { ...state, phases: [{ ...state.phases[0]!, advice: { decisions: [{ question: "?", options: [{ label: "a", tradeoffs: "b", why: "c" }], recommended: 0 }], costUsd: 0, model: "m", at: "x" } }] };
+    await writeFile(join(repo, ".factory", "phases.json"), JSON.stringify(bad), "utf8");
+    await expect(new JsonPhaseStateStore().load(repo)).rejects.toThrow(/Malformed phases file/);
+  });
+
   it("overwrites the previous state", async () => {
     const store = new JsonPhaseStateStore();
     await store.save(repo, state);

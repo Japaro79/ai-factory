@@ -183,6 +183,15 @@ question the spec writer escalated. You can answer them: `--answer "<text>"` (or
 `retry` only. The next run of that phase sends the causes and your answer to the pipeline with the phase's goal and
 tasks, and where your answer differs from the plan, it wins. A retry without an answer keeps the earlier one.
 
+When a phase stops, the factory also advises you, so you do not need to work out the answer elsewhere. One AI call with
+no tools (Claude Sonnet, capped at $0.50) reads the causes, the phase and the app idea, and returns the decisions you
+must make: for each, 2 to 4 options with their tradeoffs and a one-line reason, and the one it recommends. It writes in
+the language of the idea. The advice is saved with the phase (`advice` in `phases.json`, shown by
+`phases status --json`) and its cost goes to the audit log as `phase:advice`. The advice only informs: you still
+decide, and the merge policy stays in code. If the call fails or goes over its cap, the phase still waits for you with
+its plain causes and the error is kept as `adviceError`. Any decision, and the next run of the phase, drops the old
+advice.
+
 The state is kept in `<repo>/.factory/phases.json`. When the app was built from the panel, `phases run` also updates the plan's build record the panel shows. This feature adds no new agent tools.
 
 ## Dashboard and panel
