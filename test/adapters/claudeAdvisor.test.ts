@@ -1,6 +1,6 @@
 import { readdir } from "node:fs/promises";
 import { describe, expect, it } from "vitest";
-import { ADVICE_BUDGET_USD, ADVICE_SETTINGS, ClaudeAdvisor, adviceOutputSchema } from "../../src/adapters/claudeAdvisor.ts";
+import { ADVICE_BUDGET_USD, ADVICE_SETTINGS, ADVICE_TIMEOUT_MS, ClaudeAdvisor, adviceOutputSchema } from "../../src/adapters/claudeAdvisor.ts";
 import { advisorPrompt } from "../../src/adapters/prompts.ts";
 
 const input = {
@@ -35,6 +35,28 @@ describe("ClaudeAdvisor", () => {
     });
     await expect(advisor.advise(input)).rejects.toThrow("error_max_budget_usd");
     await expect(readdir(cwd)).rejects.toThrow();
+  });
+
+  it("aborts a call that does not answer within its timeout, and fails it", async () => {
+    let aborted = false;
+    const advisor = new ClaudeAdvisor(
+      ADVICE_SETTINGS,
+      (opts) =>
+        new Promise((_resolve, reject) => {
+          opts.abortController?.signal.addEventListener("abort", () => {
+            aborted = true;
+            reject(new Error("aborted by the SDK"));
+          });
+        }),
+      30,
+    );
+    await expect(advisor.advise(input)).rejects.toThrow(/timed out after/);
+    expect(aborted).toBe(true);
+  });
+
+  it("gives the real call a timeout of a few minutes at most", () => {
+    expect(ADVICE_TIMEOUT_MS).toBeGreaterThanOrEqual(30_000);
+    expect(ADVICE_TIMEOUT_MS).toBeLessThanOrEqual(300_000);
   });
 
   it("validates 2 to 4 options per decision and a recommendation among them", () => {

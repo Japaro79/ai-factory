@@ -189,9 +189,10 @@ no tools (Claude Sonnet, capped at $0.50) reads the causes, the phase and the ap
 must make: for each, 2 to 4 options with their tradeoffs and a one-line reason, and the one it recommends. It writes in
 the language of the idea. The advice is saved with the phase (`advice` in `phases.json`, shown by
 `phases status --json`) and its cost goes to the audit log as `phase:advice`. The advice only informs: you still
-decide, and the merge policy stays in code. If the call fails or goes over its cap, the phase still waits for you with
-its plain causes and the error is kept as `adviceError`. Any decision, and the next run of the phase, drops the old
-advice.
+decide, and the merge policy stays in code. If the call fails, goes over its cap or takes more than 2 minutes (it is
+then aborted), the phase still waits for you with its plain causes and the error is kept as `adviceError`; when asking
+again fails, the earlier advice stays and the panel notes the error above it. Any decision, and the next run of the
+phase, drops the old advice.
 
 In the panel's phases view, a waiting phase shows the advice under its causes: each decision with its options as
 choices, the recommended one marked "(recomendada)". Choosing options fills the answer box, one line per decision, and
@@ -201,7 +202,9 @@ you take while the advice is being prepared wins: the late advice is dropped, a 
 can ask again, and a `phases run` whose stopped phase you decided meanwhile exits 0 and leaves the plan's build record
 to the run that your decision started.
 
-The state is kept in `<repo>/.factory/phases.json`. When the app was built from the panel, `phases run` also updates the plan's build record the panel shows. This feature adds no new agent tools.
+The state is kept in `<repo>/.factory/phases.json`. Saving the advice and recording your decision read and write it
+under a lock file (`phases.json.lock`), so the panel and a running `phases run` never overwrite each other; a lock left
+by a process that died is taken over after 30 seconds. When the app was built from the panel, `phases run` also updates the plan's build record the panel shows. This feature adds no new agent tools.
 
 ## Dashboard and panel
 

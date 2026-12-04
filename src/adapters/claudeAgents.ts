@@ -82,6 +82,8 @@ export interface RunOptions<S extends z.ZodType> {
   allowedTools: string[];
   readRoots: string[];
   schema: S;
+  /** Aborting it stops the session (used for a wall-clock timeout). */
+  abortController?: AbortController;
 }
 
 /**
@@ -99,6 +101,7 @@ export async function runAgent<S extends z.ZodType>(opts: RunOptions<S>): Promis
       effort: opts.settings.effort,
       maxTurns: opts.settings.maxTurns,
       ...(opts.settings.maxBudgetUsd === undefined ? {} : { maxBudgetUsd: opts.settings.maxBudgetUsd }),
+      ...(opts.abortController ? { abortController: opts.abortController } : {}),
       settingSources: [],
       permissionMode: "dontAsk",
       allowedTools: opts.allowedTools,
