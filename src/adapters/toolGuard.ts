@@ -71,7 +71,9 @@ export function evaluateToolUse(toolName: string, input: unknown, policy: ToolPo
     const allowed = bashRules(policy.allowedTools).some((rule) =>
       rule.prefix ? command === rule.text || command.startsWith(`${rule.text} `) : command === rule.text,
     );
-    return allowed ? { allow: true } : { allow: false, reason: `command not in allowlist: "${command}"` };
+    if (!allowed) return { allow: false, reason: `command not in allowlist: "${command}"` };
+    // `git rm` is the builder's only way to delete files: whichever rule allowed it, the dedicated checks always apply.
+    return GIT_RM.test(command) ? checkGitRm(command, policy.cwd) : { allow: true };
   }
 
   if (!policy.allowedTools.includes(toolName)) {
@@ -88,6 +90,46 @@ export function evaluateToolUse(toolName: string, input: unknown, policy: ToolPo
     if (!roots.some((root) => isInside(root, absolute))) {
       return { allow: false, reason: `path outside the worktree: ${value}` };
     }
+  }
+  return { allow: true };
+}
+
+const GIT_RM = /^git\s+rm(?=\s|$)/;
+const GIT_RM_FLAGS = new Set(["-r", "-f", "-q"]);
+const PROTECTED_DIRS = new Set([".git", ".factory"]);
+
+/** A `git rm` argument list: ASCII space or tab separators and words of characters bash and git never expand or quote. */
+const GIT_RM_ARGS = /^(?:[ \t]+[A-Za-z0-9._/@+=-]+)*$/;
+
+/**
+ * `git rm [-r] [-f] [-q] [--] <relative path>...`: plain relative paths inside the worktree, nothing else.
+ * The raw text after `git rm` is validated before any splitting: only ASCII space or tab separate arguments and
+ * every argument is made of [A-Za-z0-9._/@+=-], so no quotes, braces, globs, extglob, $, ~, :, # or non-ASCII
+ * character can reach bash. Flags are exactly -r, -f, -q (separate) and --; a path never starts with "-".
+ * Never the worktree root, `.git` or `.factory` at any depth, case-insensitive.
+ */
+function checkGitRm(command: string, cwd: string): ToolDecision {
+  const deny = (reason: string): ToolDecision => ({ allow: false, reason: `git rm: ${reason}: "${command}"` });
+  const rest = command.replace(GIT_RM, "");
+  if (!GIT_RM_ARGS.test(rest)) {
+    return deny("arguments may only be separate flags -r -f -q, --, and paths of letters, digits and . _ / @ + = - separated by spaces (paths with spaces or special characters cannot be deleted this way)");
+  }
+  const paths: string[] = [];
+  let flagsDone = false;
+  for (const arg of rest.split(/[ \t]+/).filter(Boolean)) {
+    if (!flagsDone && arg === "--") flagsDone = true;
+    else if (!flagsDone && arg.startsWith("-")) {
+      if (!GIT_RM_FLAGS.has(arg)) return deny(`flag ${arg} is not allowed (only separate -r, -f, -q and --)`);
+    } else if (arg.startsWith("-")) return deny(`path "${arg}" must not start with "-"`);
+    else paths.push(arg);
+  }
+  if (paths.length === 0) return deny("give at least one relative path");
+  for (const p of paths) {
+    if (isAbsolute(p) || p.startsWith("/")) return deny(`path "${p}" must be relative to the worktree`);
+    if (relative(resolve(cwd), resolve(cwd, p)) === "") return deny("cannot delete the worktree root");
+    if (!isInside(cwd, p)) return deny(`path outside the worktree: ${p}`);
+    if (p.split("/").some((seg) => PROTECTED_DIRS.has(seg.replace(/[. ]+$/, "").toLowerCase())))
+      return deny(`path "${p}" is protected`);
   }
   return { allow: true };
 }

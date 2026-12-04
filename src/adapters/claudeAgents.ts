@@ -32,6 +32,9 @@ export interface AgentSettings {
 
 const READ_ONLY_TOOLS = ["Read", "Glob", "Grep"];
 const EDIT_TOOLS = ["Read", "Edit", "Write", "Glob", "Grep"];
+/** The builder's built-in delete command; the tool guard applies its own checks to every `git rm`, whatever rule allowed it. */
+export const BUILDER_BUILTIN_BASH = ["Bash(git rm:*)"];
+export const builderTools = (allowedBash: string[]): string[] => [...EDIT_TOOLS, ...allowedBash, ...BUILDER_BUILTIN_BASH];
 const ALWAYS_DENIED = ["WebFetch", "WebSearch", "Task", "Agent", "NotebookEdit"];
 
 export const specSchema = z.object({
@@ -162,7 +165,7 @@ export class ClaudeBuilder implements Builder {
       systemAppend: SYSTEM_BUILDER,
       cwd: ws.path,
       settings: this.settings,
-      allowedTools: [...EDIT_TOOLS, ...this.allowedBash],
+      allowedTools: builderTools(this.allowedBash),
       readRoots: this.ctx.readRoots,
       schema: buildSchema,
     });

@@ -115,6 +115,7 @@ export function builderPrompt(p: {
     "- Keep the change minimal and consistent with the existing code style and architecture. No unrelated refactors.",
     "- Do not delete or weaken existing tests to make them pass.",
     `- Shell access is limited to: ${p.allowedBash.join(", ") || "(none)"}. Other commands are denied; do not retry them.`,
+    "- To delete a file use `git rm <relative paths>` (separate flags -r -f -q only, so -rf is denied; no globs, never .git or .factory; paths with spaces or special characters cannot be deleted this way). Nothing else deletes files.",
     "- Run each command on its own: pipes, redirection and chaining (|, >, ;, &&) are denied. Long output is saved to a file you can Read.",
     "- Do not commit; the factory commits your working tree after you finish.",
     "",
