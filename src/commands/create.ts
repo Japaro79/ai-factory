@@ -67,7 +67,8 @@ export async function createCommand(args: CreateArgs, deps: CreateCommandDeps): 
     if (!deps.runPhases) throw new Error("--run-phases is not wired in this runtime.");
     await record({ status: "building-phases", project: name, dir: result.dir, repoUrl: result.repoUrl });
     const phases = await deps.runPhases({ planId, name, dir: result.dir });
-    await record({ status: phases.status === "done" ? "done" : phases.status === "waiting-human" ? "waiting-human" : "failed", error: phases.status === "pending" ? "The phases did not finish." : undefined });
+    // A superseded run's phase was decided from the panel meanwhile; the run that decision started owns the record.
+    if (!phases.superseded) await record({ status: phases.status === "done" ? "done" : phases.status === "waiting-human" ? "waiting-human" : "failed", error: phases.status === "pending" ? "The phases did not finish." : undefined });
     const code = phases.status === "waiting-human" ? 1 : 0;
     if (args.json) return { code, output: JSON.stringify({ ...result, phases }, null, 2), stderr: false };
     return { code, output: [...lines.filter(Boolean), "", ...phaseLines(phases, name)].join("\n"), stderr: false };

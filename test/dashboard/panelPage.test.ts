@@ -131,6 +131,11 @@ describe("panel page", () => {
     expect(adviceText(advice, { 0: 0, 1: 1 })).toBe("¿Qué traductor? → Opus-MT (sin conexión)\n¿Dividir la fase? → No (más rápido)");
     expect(adviceText(advice, { 1: 0 })).toBe("¿Dividir la fase? → Sí (cabe en el límite)");
     expect(adviceText(advice, {})).toBe("");
+    // A pick left from older advice that has fewer options is ignored, never a crash.
+    expect(adviceText(advice, { 0: 3 })).toBe("");
+    // Choices belong to one piece of advice: new advice or a decision starts them over.
+    expect(script).toContain("picks[key]?.at === ph.advice.at");
+    expect(script).toMatch(/delete drafts\[key\];\s*delete picks\[key\];/);
     const box = /function adviceBox\([\s\S]*?\r?\n  \}\r?\n/.exec(script)?.[0] ?? "";
     // Choosing fills the answer box and the draft, which the owner can still edit before "Repetir con mi respuesta".
     expect(box).toContain("area.value = drafts[key] = adviceText(ph.advice, picked)");

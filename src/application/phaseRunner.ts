@@ -29,6 +29,8 @@ export interface PhaseRunnerDeps {
 export interface PhaseRunResult {
   status: PhaseRunStatus;
   state: PhaseRunState;
+  /** The phase the owner decided while its advice was prepared: what follows is another run's to report. */
+  superseded?: string;
 }
 
 const auditId = (state: PhaseRunState, phaseId: string) => `phase-${state.planId}-${phaseId}`;
@@ -101,7 +103,16 @@ export async function runPhases(input: { record: PlanRecord }, deps: PhaseRunner
       detail: { ...facts, reason },
     });
     if (reason !== undefined) {
-      if (deps.advisor) state = await advise(state, record, phase.id, { ...deps, advisor: deps.advisor });
+      if (deps.advisor) {
+        // The advice is best effort: nothing in it may fail the run, whose phase already waits with its causes.
+        try {
+          const advised = await advise(state, record, phase.id, { ...deps, advisor: deps.advisor });
+          if (advised.dropped) return { status: runStatus(advised.state), state: advised.state, superseded: phase.id };
+          state = advised.state;
+        } catch {
+          // The phase stays waiting-human as saved above; the panel shows the plain causes.
+        }
+      }
       break;
     }
   }
@@ -146,7 +157,9 @@ export async function advisePhase(
   if (phase.status !== "waiting-human") throw new Error(`Phase "${phaseId}" is ${phase.status}, not waiting-human.`);
   const record = await deps.plans.load(state.planId);
   if (!record) throw new Error(`Plan "${state.planId}" not found.`);
-  return advise(state, record, phaseId, { ...deps, repoPath }, draft?.trim() || undefined);
+  const advised = await advise(state, record, phaseId, { ...deps, repoPath }, draft?.trim() || undefined);
+  if (advised.dropped) throw new Error(`Phase "${phaseId}" changed while the advice was prepared; ask for it again.`);
+  return advised.state;
 }
 
 /** One advice call for a waiting phase, saved with the phase and audited with its cost; failures become `adviceError`. */
@@ -156,7 +169,7 @@ async function advise(
   phaseId: string,
   deps: Pick<PhaseRunnerDeps, "store" | "audit" | "now" | "repoPath"> & { advisor: PhaseAdvisor },
   draft?: string,
-): Promise<PhaseRunState> {
+): Promise<{ state: PhaseRunState; dropped: boolean }> {
   const at = (deps.now ?? (() => new Date()))().toISOString();
   const phase = state.phases.find((p) => p.id === phaseId)!;
   const spec = findVersion(record, state.planVersion)?.plan.phases.find((p) => p.id === phaseId);
@@ -180,16 +193,16 @@ async function advise(
   }
   const log = (e: Omit<AuditEvent, "taskId" | "step">) => deps.audit.record({ taskId: auditId(state, phaseId), step: "phase:advice", ...e });
   // The call takes a while and the owner may decide meanwhile: the advice applies only to the phase as it was asked about.
-  const current = (await deps.store.load(deps.repoPath)) ?? state;
-  const now = current.phases.find((p) => p.id === phaseId);
-  if (now?.status !== "waiting-human" || now.updatedAt !== phase.updatedAt) {
+  const current = await deps.store.load(deps.repoPath);
+  const now = current?.phases.find((p) => p.id === phaseId);
+  if (!current || now?.status !== "waiting-human" || now.updatedAt !== phase.updatedAt) {
     await log({ outcome: "info", costUsd: event.costUsd, detail: { dropped: "the phase changed while the advice was prepared" } });
-    return current;
+    return { state: current ?? state, dropped: true };
   }
   const next = updatePhase(current, phaseId, patch, at);
   await deps.store.save(deps.repoPath, next);
   await log(event);
-  return next;
+  return { state: next, dropped: false };
 }
 
 const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));

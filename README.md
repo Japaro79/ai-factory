@@ -196,7 +196,9 @@ In the panel's phases view, a waiting phase shows the advice under its causes: e
 choices, the recommended one marked "(recomendada)". Choosing options fills the answer box, one line per decision, and
 you can edit it or write your own before "Repetir con mi respuesta". "Pedir consejo otra vez" asks for new advice with
 what the box holds (`POST /api/projects/<name>/phases/<id>/advice`, optional `draft` up to 4000 characters). A decision
-you take while the advice is being prepared wins: the late advice is dropped.
+you take while the advice is being prepared wins: the late advice is dropped, a re-ask says the phase changed so you
+can ask again, and a `phases run` whose stopped phase you decided meanwhile exits 0 and leaves the plan's build record
+to the run that your decision started.
 
 The state is kept in `<repo>/.factory/phases.json`. When the app was built from the panel, `phases run` also updates the plan's build record the panel shows. This feature adds no new agent tools.
 

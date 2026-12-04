@@ -152,6 +152,47 @@ describe("advice for a waiting phase", () => {
     expect(t.events.find((e) => e.step === "phase:advice")).toMatchObject({ outcome: "info", costUsd: 0.12, detail: { dropped: "the phase changed while the advice was prepared" } });
   });
 
+  it("marks a run whose phase the owner decided during the advice as superseded, so its caller reports nothing over the new run", async () => {
+    let t!: ReturnType<typeof setup>;
+    t = setup([opened("high")], new FakeAdvisor(async () => {
+      await resolvePhase("/repo/tr", "p1", "retry", t.deps, "usa Opus-MT");
+      return { decisions: DECISIONS };
+    }));
+    const result = await runPhases({ record }, t.deps);
+    expect(result.superseded).toBe("p1");
+    expect(t.store.state!.phases[0]).toMatchObject({ status: "pending", answer: { text: "usa Opus-MT" } });
+  });
+
+  it("refuses a re-ask whose advice was dropped because the phase changed meanwhile, keeping the newer advice", async () => {
+    const t = setup([opened("high")], new FakeAdvisor(async () => ({ decisions: DECISIONS })));
+    await runPhases({ record }, t.deps);
+    const newer: AdviceDecision[] = [{ ...DECISIONS[0]!, question: "newer" }];
+    let tick = 0;
+    const clock = () => new Date(NOW.getTime() + 1000 * ++tick);
+    const slow = new FakeAdvisor(async () => {
+      // Another process saves its own advice for the same phase first.
+      await advisePhase("/repo/tr", "p1", { store: t.store, audit: t.deps.audit, advisor: new FakeAdvisor(async () => ({ decisions: newer })), plans, now: clock });
+      return { decisions: DECISIONS };
+    });
+    await expect(advisePhase("/repo/tr", "p1", { store: t.store, audit: t.deps.audit, advisor: slow, plans, now: clock }, "quiero la opción b")).rejects.toThrow(/changed while the advice was prepared/);
+    expect(t.store.state!.phases[0]!.advice?.decisions).toEqual(newer);
+  });
+
+  it("never fails the run when saving or auditing the advice fails: the phase still waits with its causes", async () => {
+    const t = setup([opened("high")], new FakeAdvisor(async () => ({ decisions: DECISIONS })));
+    const save = t.store.save.bind(t.store);
+    t.store.save = async (repo, s) => {
+      if (s.phases[0]?.advice) throw new Error("disk full");
+      await save(repo, s);
+    };
+    const result = await runPhases({ record }, t.deps);
+    expect(result.status).toBe("waiting-human");
+    expect(t.store.state!.phases[0]).toMatchObject({ status: "waiting-human", reasons: ["high risk: adds dependencies", "high risk: uses an external service"] });
+    const audited = setup([opened("high")], new FakeAdvisor(async () => ({ decisions: DECISIONS })));
+    audited.deps.audit = { record: async (e: AuditEvent) => { if (e.step === "phase:advice") throw new Error("audit down"); } };
+    expect((await runPhases({ record }, audited.deps)).status).toBe("waiting-human");
+  });
+
   it("drops the advice once the owner decides", async () => {
     const t = setup([opened("high")], new FakeAdvisor(async () => ({ decisions: DECISIONS })));
     await runPhases({ record }, t.deps);

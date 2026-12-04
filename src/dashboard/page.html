@@ -764,7 +764,7 @@ setInterval(poll, 2000);
   const picks = {};
   // The answer text for the chosen options, one line per decision in the advice's order.
   function adviceText(advice, picked) {
-    return advice.decisions.flatMap((d, i) => picked[i] === undefined ? [] : [d.question + " → " + d.options[picked[i]].label + " (" + d.options[picked[i]].why + ")"]).join("\n");
+    return advice.decisions.flatMap((d, i) => { const o = d.options[picked[i]]; return o ? [d.question + " → " + o.label + " (" + o.why + ")"] : []; }).join("\n");
   }
   // The factory's advice for a waiting phase: each decision as choices with the recommended one marked; choosing fills
   // the answer box, which the owner can still edit. Without advice the plain causes and the answer box are enough.
@@ -775,7 +775,8 @@ setInterval(poll, 2000);
       return box;
     }
     box.append(el("h4", "Consejo de la fábrica"));
-    const picked = picks[key] || (picks[key] = {});
+    // Choices belong to this piece of advice; newer advice (from the CLI or a re-ask) starts them over.
+    const picked = picks[key]?.at === ph.advice.at ? picks[key].sel : (picks[key] = { at: ph.advice.at, sel: {} }).sel;
     ph.advice.decisions.forEach((d, di) => {
       const set = el("fieldset"); set.append(el("legend", d.question));
       d.options.forEach((o, i) => {
@@ -824,6 +825,7 @@ setInterval(poll, 2000);
               const answer = (drafts[key] || "").trim();
               await api("POST", "/api/projects/" + encodeURIComponent(current) + "/phases/" + encodeURIComponent(ph.id) + "/resolve", decision === "retry" && answer ? { decision, answer } : { decision });
               delete drafts[key];
+              delete picks[key];
               await loadPhases();
               // A decision that leaves phases to build starts them in the background; follow them in the plan view.
               setTimeout(refreshBuild, 4000);
