@@ -40,28 +40,17 @@
   .brand { display: flex; align-items: center; gap: 9px; padding: 0 12px 0 6px; font-weight: 500; letter-spacing: -.01em; }
   .brand svg { width: 26px; height: 26px; }
   .sep { width: 1px; height: 20px; background: var(--hair-2); margin: 0 4px; }
-  .switch { display: flex; align-items: center; gap: 10px; padding: 7px 8px 7px 14px; border: 0; border-radius: 99px; background: transparent; cursor: pointer; max-width: 340px; transition: background .5s var(--ease); }
-  .switch:hover { background: var(--tray); }
-  .switch .lbl { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 13px; color: var(--ink-2); }
-  .switch .chev { width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center; background: var(--tray); border: 1px solid var(--hair); transition: transform .5s var(--ease); flex: none; }
-  .switch[aria-expanded="true"] .chev { transform: rotate(180deg); }
   .live { display: flex; align-items: center; gap: 8px; padding: 0 14px 0 8px; font-size: 12px; color: var(--muted); }
   .beacon { position: relative; width: 7px; height: 7px; border-radius: 50%; background: var(--ok); }
   .beacon::after { content: ""; position: absolute; inset: -5px; border-radius: 50%; border: 1px solid var(--ok); animation: ping 2.2s var(--ease) infinite; }
   .beacon.off { background: var(--bad); } .beacon.off::after { border-color: var(--bad); }
   @keyframes ping { from { transform: scale(.4); opacity: 1; } to { transform: scale(1.5); opacity: 0; } }
 
-  .menu { position: absolute; top: calc(100% + 10px); left: 50%; width: min(440px, calc(100vw - 32px)); transform: translate(-50%, -8px) scale(.98); opacity: 0; pointer-events: none; transition: opacity .45s var(--ease), transform .55s var(--ease); padding: 6px; border-radius: 22px; background: color-mix(in oklab, var(--core) 88%, transparent); backdrop-filter: blur(24px); border: 1px solid var(--hair-2); box-shadow: 0 30px 80px -20px rgba(0, 0, 0, .7); }
-  .menu.open { opacity: 1; transform: translate(-50%, 0) scale(1); pointer-events: auto; }
-  .menu button { display: grid; grid-template-columns: 10px 1fr auto; align-items: center; gap: 12px; width: 100%; padding: 11px 14px; border: 0; border-radius: 16px; background: transparent; text-align: left; cursor: pointer; transition: background .4s var(--ease); }
-  .menu button:hover, .menu button[aria-current="true"] { background: var(--tray); }
-  .menu .t { font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .menu .m { font-size: 11px; color: var(--muted); }
   .dot { width: 8px; height: 8px; border-radius: 3px; background: var(--faint); }
   .dot.running { background: var(--amber); box-shadow: 0 0 10px var(--amber); } .dot.done { background: var(--ok); } .dot.failed { background: var(--bad); }
 
   /* Layout */
-  main { position: relative; z-index: 1; max-width: 1400px; margin: 0 auto; padding: 40px 28px 72px; }
+  main { position: relative; z-index: 1; max-width: 1640px; margin: 0 auto; padding: 40px 28px 72px; }
   .bento { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 16px; }
   .span-8 { grid-column: span 8; } .span-4 { grid-column: span 4; } .span-12 { grid-column: span 12; } .span-7 { grid-column: span 7; } .span-5 { grid-column: span 5; }
 
@@ -204,7 +193,6 @@
   @media (max-width: 768px) {
     main { padding: 28px 16px 56px; }
     .island .live span:last-child, .brand b { display: none; }
-    .switch { max-width: 52vw; }
     .kpis { grid-template-columns: 1fr 1fr; }
     .core { padding: 18px 16px 20px; }
     .figures { gap: 22px; }
@@ -214,8 +202,7 @@
   }
   @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
   /* Panel: ideas, plans, projects, phases */
-  .panel { display: grid; gap: 16px; margin-top: 16px; grid-template-columns: repeat(12, minmax(0, 1fr)); }
-  .panel .shell { grid-column: span 6; } .panel .wide { grid-column: span 12; }
+  .panel { display: grid; gap: 16px; }
   .panel textarea, .panel select { width: 100%; font: inherit; color: var(--ink); background: var(--well); border: 1px solid var(--hair-2); border-radius: 12px; padding: 10px 12px; }
   .panel textarea { min-height: 72px; resize: vertical; }
   .panel .row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 10px; }
@@ -246,6 +233,50 @@
   .build .err { color: var(--bad); font-size: 12px; margin: 6px 0; overflow-wrap: anywhere; }
   .build .links { display: flex; flex-wrap: wrap; gap: 14px; margin-top: 8px; font-size: 12px; }
   @media (max-width: 1100px) { .panel .shell { grid-column: span 12; } }
+
+  /* App shell: side navigation + one detail view at a time */
+  .app { display: grid; grid-template-columns: 248px minmax(0, 1fr); gap: 16px; align-items: start; }
+  .app.folded { grid-template-columns: 56px minmax(0, 1fr); }
+  .detail { min-width: 0; }
+  #app:not([data-view="run"]) #view, #app[data-view="run"] #panel { display: none; }
+  #app:not([data-view="idea"]) #new-idea, #app:not([data-view="plan"]) #plan-view { display: none; }
+  #app:not([data-view="project"]) #projects-view, #app:not([data-view="project"]) #phases-view { display: none; }
+  .side { position: sticky; top: 84px; max-height: calc(100dvh - 100px); overflow: auto; scrollbar-width: thin; display: grid; gap: 14px; padding: 10px; border-radius: 22px; background: var(--tray); border: 1px solid var(--hair); }
+  .side-top { display: flex; gap: 6px; }
+  .side-new { flex: 1; display: flex; align-items: center; gap: 8px; padding: 9px 12px; border: 0; border-radius: 14px; background: var(--ink); color: var(--bg); font-size: 13px; font-weight: 500; cursor: pointer; }
+  .side-new[aria-current="true"] { box-shadow: 0 0 0 2px var(--amber); }
+  .side-new svg, .side-head svg, .side-toggle svg { width: 15px; height: 15px; flex: none; }
+  .side-toggle { width: 36px; display: grid; place-items: center; border: 1px solid var(--hair); border-radius: 14px; background: transparent; color: var(--muted); cursor: pointer; }
+  .side-toggle:hover { color: var(--ink); background: var(--hair); }
+  #app:not([data-view="run"]) .side-toggle { display: none; }
+  .side-group { padding: 10px 6px 6px; border-radius: 16px; background: linear-gradient(180deg, var(--core-2), var(--core)); border: 1px solid var(--hair-2); box-shadow: inset 0 1px 0 rgba(255, 255, 255, .05); }
+  .side-head { display: flex; align-items: center; gap: 8px; margin: 0 6px 8px; padding-bottom: 8px; border-bottom: 1px solid var(--hair); font-size: 11px; letter-spacing: .12em; text-transform: uppercase; color: var(--ink); font-weight: 500; }
+  .side-head svg { color: var(--amber); }
+  .side-list { display: grid; gap: 2px; }
+  .side-item { display: grid; grid-template-columns: 8px minmax(0, 1fr); align-items: center; gap: 10px; width: 100%; padding: 8px 10px; border: 0; border-radius: 12px; background: transparent; text-align: left; cursor: pointer; font-size: 13px; transition: background .4s var(--ease); }
+  .side-item:hover { background: var(--hair); }
+  .side-item[aria-current="true"] { background: var(--amber-glow); box-shadow: inset 2px 0 0 var(--amber); }
+  .side-item[aria-current="true"] .t { color: var(--amber-2); }
+  .side-item .t { display: block; color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .side-item .m { display: block; font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .side-empty { margin: 0 10px; font-size: 12px; color: var(--muted); }
+  .side.mini { padding: 8px 6px; gap: 10px; }
+  .side.mini .side-group { padding: 0; background: none; border: 0; box-shadow: none; }
+  .side.mini .side-head { border-bottom: 0; padding-bottom: 0; }
+  .side.mini .side-top { flex-direction: column; }
+  .side.mini .side-new { justify-content: center; padding: 9px 0; }
+  .side.mini .side-toggle { width: 100%; height: 34px; }
+  .side.mini .side-new span, .side.mini .side-head span, .side.mini .side-item > span:last-child, .side.mini .side-group.plans, .side.mini .side-group.projects { display: none; }
+  .side.mini .side-head { justify-content: center; margin: 0 0 4px; }
+  .side.mini .side-item { grid-template-columns: 1fr; justify-items: center; padding: 10px 0; }
+  .side.mini .side-toggle svg { transform: scaleX(-1); }
+  @media (max-width: 900px) {
+    .app, .app.folded { grid-template-columns: minmax(0, 1fr); }
+    .side { position: static; max-height: none; }
+    .side-list { max-height: 148px; overflow: auto; scrollbar-width: thin; }
+    .side.mini .side-top { flex-direction: row; }
+    .side.mini .side-list { grid-auto-flow: column; justify-content: start; }
+  }
 </style>
 </head>
 <body>
@@ -255,15 +286,23 @@
   <nav class="island" aria-label="Principal" style="position:relative">
     <div class="brand"><svg viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="9" fill="var(--core-2)" stroke="var(--hair-2)"/><path d="M8 22V13l5 3.5V13l5 3.5V13l6 4v5z" fill="none" stroke="var(--amber)" stroke-width="1.6" stroke-linejoin="round"/></svg><b style="font-weight:500">AI Factory</b></div>
     <span class="sep"></span>
-    <button class="switch" id="switch" aria-haspopup="true" aria-expanded="false"><span class="dot" id="switchDot"></span><span class="lbl" id="switchLbl">Cargando…</span><span class="chev"><svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M2 3.5l3 3 3-3"/></svg></span></button>
-    <span class="sep"></span>
     <span class="live" role="status"><span class="beacon" id="beacon"></span><span id="clock" class="num">—</span></span>
-    <div class="menu" id="menu" role="menu"></div>
   </nav>
 </div>
 
 <main id="content">
   <div class="offline" id="offline">Sin conexión con el panel · reintentando</div>
+<div class="app" id="app" data-view="idea">
+  <aside class="side" id="side" aria-label="Ideas, planes, proyectos y ejecuciones">
+    <div class="side-top">
+      <button class="side-new" id="side-new" type="button" title="Nueva idea"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg><span>Nueva idea</span></button>
+      <button class="side-toggle" id="side-toggle" type="button" aria-expanded="false" aria-controls="side" title="Mostrar la navegación"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 4L6 8l4 4"/></svg></button>
+    </div>
+    <div class="side-group plans"><div class="side-head"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 2.5h6l2.5 2.5v8.5H4z"/><path d="M6 8h4M6 10.5h4"/></svg><span>Planes</span></div><div class="side-list" id="plan-list"></div></div>
+    <div class="side-group projects"><div class="side-head"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 4.5h4l1.5 1.5h5.5v6.5h-11z"/></svg><span>Proyectos</span></div><div class="side-list" id="side-projects"></div></div>
+    <div class="side-group runs"><div class="side-head" title="Ejecuciones"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 12.5V7l3.5 2.5V7l3.5 2.5V7l4 2.5v3z"/></svg><span>Ejecuciones</span></div><div class="side-list" id="side-runs"></div></div>
+  </aside>
+  <div class="detail">
   <div id="view"><div class="bento"><div class="span-8 skeleton" style="min-height:300px"></div><div class="span-4 skeleton" style="min-height:300px"></div><div class="span-12 skeleton" style="min-height:380px"></div></div></div>
 <section class="panel" id="panel" aria-label="Panel de ideas, planes y proyectos">
   <div class="shell" id="new-idea"><div class="core">
@@ -275,7 +314,6 @@
       <button class="primary" id="idea-go" type="button">Crear plan</button>
     </div>
     <div class="msg" id="idea-msg" role="status"></div>
-    <h3>Planes</h3><div id="plan-list"></div>
   </div></div>
   <div class="shell" id="plan-view"><div class="core">
     <div class="sect"><h2>Plan</h2><small id="plan-head">sin plan abierto</small></div>
@@ -302,16 +340,18 @@
       <div id="build-progress" aria-live="polite"></div>
     </div>
   </div></div>
-  <div class="shell wide" id="projects-view"><div class="core">
-    <div class="sect"><h2>Proyectos</h2><small>envía una petición de cambio en texto; arranca la fábrica en segundo plano</small></div>
+  <div class="shell" id="projects-view"><div class="core">
+    <div class="sect"><h2>Proyecto</h2><small>envía una petición de cambio en texto; arranca la fábrica en segundo plano</small></div>
     <div id="project-list"></div>
   </div></div>
-  <div class="shell wide" id="phases-view"><div class="core">
+  <div class="shell" id="phases-view"><div class="core">
     <div class="sect"><h2>Fases</h2><small id="phases-head">elige un proyecto</small></div>
     <div id="phases-body"></div>
     <div class="msg" id="phases-msg" role="status"></div>
   </div></div>
 </section>
+  </div>
+</div>
 </main>
 
 <script>
@@ -518,16 +558,40 @@ function logHtml(run) {
 }
 
 /* ---------- Shell ---------- */
-function menuHtml() {
-  return runs.map((r) => `<button role="menuitem" data-task="${esc(r.key)}" aria-current="${r.key === selectedTask}"><span class="dot ${r.status}"></span><span style="min-width:0"><div class="t">${esc(r.title || r.taskId)}</div><div class="m num">${esc(r.project)} · ${esc(r.taskId)} · ${STATUS[r.status]}${r.attempts.length > 1 ? ` · intento ${r.attempt}` : ""} · ${ago(r.updatedAt)}</div></span><span class="num" style="font-size:12px;color:var(--ink-2)">${money(r.totalCostUsd)}</span></button>`).join("") || '<p style="padding:12px;color:var(--muted);margin:0">Sin ejecuciones.</p>';
+function sideRunsHtml() {
+  return runs.map((r) => `<button class="side-item" type="button" data-task="${esc(r.key)}" aria-current="${view === "run" && r.key === selectedTask}" title="${esc(r.title || r.taskId)} · ${STATUS[r.status]}"><span class="dot ${r.status}"></span><span><span class="t">${esc(r.title || r.taskId)}</span><span class="m num">${esc(r.project)} · ${STATUS[r.status]} · ${ago(r.updatedAt)}</span></span></button>`).join("") || '<p class="side-empty">Sin ejecuciones.</p>';
 }
+
+/* ---------- Views ---------- */
+// One detail view at a time: idea, plan, project or run. The side navigation folds to a rail while a run
+// is shown, so the assembly line keeps its full width; the toggle opens it again.
+let view = "idea", navigated = false, sideOpen = false;
+function layoutSide() {
+  const mini = view === "run" && !sideOpen;
+  document.getElementById("side").classList.toggle("mini", mini);
+  document.getElementById("app").classList.toggle("folded", mini);
+  const t = document.getElementById("side-toggle");
+  t.setAttribute("aria-expanded", String(!mini));
+  t.title = mini ? "Mostrar la navegación" : "Plegar la navegación";
+  fitGraph();
+}
+function setView(next, byUser = true) {
+  view = next;
+  if (byUser) navigated = true;
+  document.getElementById("app").dataset.view = next;
+  document.getElementById("side-new").setAttribute("aria-current", String(next === "idea"));
+  for (const b of document.querySelectorAll("#side-runs [data-task]")) b.setAttribute("aria-current", String(next === "run" && b.dataset.task === selectedTask));
+  layoutSide();
+  document.dispatchEvent(new CustomEvent("viewchange", { detail: next }));
+}
+document.getElementById("side-toggle").addEventListener("click", () => { sideOpen = !sideOpen; layoutSide(); });
+document.getElementById("side-new").addEventListener("click", () => { setView("idea"); document.getElementById("idea-text").focus(); });
+
 const EMPTY = `<div class="empty rise"><span class="eyebrow">Línea parada</span><h1>Esperando la primera issue</h1><p>Lanza <code>factory run --issue N</code> y la verás recorrer la línea aquí, en directo.</p></div>`;
 
 function render() {
   const run = runs.find((r) => r.key === selectedTask);
-  document.getElementById("switchLbl").textContent = run ? run.title || run.taskId : "Sin ejecuciones";
-  document.getElementById("switchDot").className = "dot " + (run?.status ?? "");
-  document.getElementById("menu").innerHTML = menuHtml();
+  document.getElementById("side-runs").innerHTML = sideRunsHtml();
   const log = document.getElementById("log"), stick = log && log.scrollTop + log.clientHeight >= log.scrollHeight - 8;
   document.getElementById("view").innerHTML = run ? `<div class="bento">${heroHtml(run)}${kpisHtml()}${graphHtml(run)}${inspectorHtml(run)}${telemetryHtml(run)}${attemptsHtml(run)}${logHtml(run)}</div>` : EMPTY;
   const nlog = document.getElementById("log");
@@ -546,14 +610,9 @@ function fitGraph() {
 }
 addEventListener("resize", fitGraph);
 
-const menu = document.getElementById("menu"), sw = document.getElementById("switch");
-const setMenu = (open) => { menu.classList.toggle("open", open); sw.setAttribute("aria-expanded", String(open)); };
-sw.addEventListener("click", (e) => { e.stopPropagation(); setMenu(!menu.classList.contains("open")); });
-document.addEventListener("keydown", (e) => { if (e.key === "Escape") setMenu(false); });
 document.addEventListener("click", (e) => {
   const t = e.target.closest("[data-task]");
-  if (t) { selectedTask = t.dataset.task; selectedStage = null; reviewTab = null; animate = true; setMenu(false); render(); return; }
-  if (!e.target.closest("#menu")) setMenu(false);
+  if (t) { selectedTask = t.dataset.task; selectedStage = null; reviewTab = null; animate = true; render(); setView("run"); return; }
   const tab = e.target.closest("[data-tab]");
   if (tab) { reviewTab = tab.dataset.tab; selectedStage = tab.dataset.tab; render(); return; }
   const s = e.target.closest("[data-stage]");
@@ -573,6 +632,8 @@ async function poll() {
       lastJson = json; runs = JSON.parse(json);
       if (!selectedTask || !runs.some((r) => r.key === selectedTask)) { selectedTask = runs[0]?.key ?? null; animate = true; }
       render();
+      // Until the user picks something, a run on the line takes the stage.
+      if (!navigated && view !== "run" && runs.some((r) => r.status === "running")) setView("run", false);
     }
   } catch {
     beacon.classList.add("off"); off.classList.add("on"); clock.textContent = "sin conexión";
@@ -606,6 +667,16 @@ setInterval(poll, 2000);
     try { await fn(); clearInterval(timer); say(msgId, ""); } catch (e) { clearInterval(timer); say(msgId, e.message, true); } finally { clearInterval(timer); button.disabled = false; syncLocks(); }
   }
   const list = (items) => { const ul = el("ul"); for (const i of items) ul.append(el("li", i)); return ul; };
+  // A side navigation entry: status dot, name and one line of detail.
+  const sideItem = (title, meta, dot, current) => {
+    const b = el("button", undefined, "side-item"); b.type = "button"; b.title = title;
+    b.setAttribute("aria-current", String(current));
+    const text = el("span"); text.append(el("span", title, "t"), el("span", meta, "m num"));
+    b.append(el("span", undefined, "dot " + dot), text);
+    return b;
+  };
+  const sideEmpty = (box, text) => box.append(el("p", text, "side-empty"));
+  let view = "idea";
 
   /* Plans */
   let plan = null, shown = 1;
@@ -682,7 +753,10 @@ setInterval(poll, 2000);
       box.append(row);
     }
     const links = el("div", undefined, "links");
-    for (const [text, href] of [["Ver las ejecuciones en vivo", "#view"], ["Ver las fases del proyecto", "#phases-view"]]) { const a = el("a", text); a.href = href; links.append(a); }
+    // The runs and the project's phases live in other views of the side navigation, so these links switch to them.
+    const go = (text, href, show) => { const a = el("a", text); a.href = href; a.addEventListener("click", (ev) => { ev.preventDefault(); show(); }); links.append(a); };
+    go("Ver las ejecuciones en vivo", "#view", () => setView("run"));
+    if (b.project) go("Ver las fases del proyecto", "#phases-view", () => { current = b.project; drawProject(); drawSideProjects(); setView("project"); loadPhases(); });
     box.append(links);
   }
   // Re-reads the plan's build record (and its phases once the project exists) without touching the version being viewed.
@@ -708,15 +782,17 @@ setInterval(poll, 2000);
   }));
   setInterval(() => { if (buildActive()) refreshBuild(); }, 3000);
 
-  function open(record) { plan = record; shown = record.versions[record.versions.length - 1].version; drawPlan(); loadPlans(); refreshBuild(); }
+  function open(record) { plan = record; shown = record.versions[record.versions.length - 1].version; drawPlan(); setView("plan"); loadPlans(); refreshBuild(); }
   async function loadPlans() {
     try {
       const plans = await api("GET", "/api/plans"), box = $("plan-list"); box.replaceChildren();
-      if (!plans.length) box.append(el("p", "Todavía no hay planes."));
+      if (!plans.length) sideEmpty(box, "Todavía no hay planes.");
       for (const s of plans) {
-        const b = el("button", s.id + " · " + s.status + " · " + s.versions + " v", plan?.id === s.id ? "on" : ""); b.type = "button";
-        b.addEventListener("click", async () => { try { open(await api("GET", "/api/plans/" + encodeURIComponent(s.id))); } catch (e) { say("plan-msg", e.message, true); } });
-        box.append(b, document.createTextNode(" "));
+        const approved = s.status === "approved";
+        const b = sideItem(s.id, (approved ? "aprobado" : "borrador") + " · " + s.versions + " v", approved ? "done" : "", view === "plan" && plan?.id === s.id);
+        b.dataset.plan = s.id;
+        b.addEventListener("click", async () => { try { open(await api("GET", "/api/plans/" + encodeURIComponent(s.id))); } catch (e) { setView("plan"); say("plan-msg", e.message, true); } });
+        box.append(b);
       }
     } catch (e) { say("idea-msg", e.message, true); }
   }
@@ -733,29 +809,23 @@ setInterval(poll, 2000);
   }));
 
   /* Projects and phases */
-  let projectsJson = "", current = null;
+  let projectsJson = "", projects = [], current = null;
+  function drawSideProjects() {
+    const box = $("side-projects"); box.replaceChildren();
+    if (!projects.length) sideEmpty(box, "Registra uno con factory add --repo <ruta>");
+    for (const pr of projects) {
+      const b = sideItem(pr.name, pr.repoPath, "", view === "project" && current === pr.name);
+      b.dataset.project = pr.name;
+      b.addEventListener("click", () => { current = pr.name; drawProject(); setView("project"); loadPhases(); });
+      box.append(b);
+    }
+  }
   async function loadProjects() {
     try {
-      const projects = await api("GET", "/api/projects"), json = JSON.stringify(projects);
+      const list = await api("GET", "/api/projects"), json = JSON.stringify(list);
       if (json === projectsJson) return;
-      projectsJson = json;
-      const box = $("project-list"); box.replaceChildren();
-      if (!projects.length) box.append(el("p", "Aún no hay proyectos. Registra uno con: factory add --repo <ruta>"));
-      for (const pr of projects) {
-        const row = el("div", undefined, "proj"), name = el("b", pr.name), path = el("small", pr.repoPath);
-        const text = el("textarea"); text.maxLength = 8000; text.placeholder = "Petición de cambio en texto"; text.setAttribute("aria-label", "Petición para " + pr.name);
-        const send = el("button", "Enviar petición", "primary"); send.type = "button";
-        const view = el("button", "Ver fases"); view.type = "button";
-        const msg = el("span", "", "msg"); msg.setAttribute("role", "status");
-        send.addEventListener("click", async () => {
-          send.disabled = true; msg.textContent = "Enviando…"; msg.className = "msg";
-          try { await api("POST", "/api/projects/" + encodeURIComponent(pr.name) + "/requests", { text: text.value }); text.value = ""; msg.textContent = "Petición enviada: la fábrica trabaja en segundo plano; mira Ejecuciones."; }
-          catch (e) { msg.textContent = e.message; msg.className = "msg err"; } finally { send.disabled = false; }
-        });
-        view.addEventListener("click", () => { current = pr.name; loadPhases(); });
-        const actions = el("div", undefined, "row"); actions.append(send, view, msg);
-        row.append(name, path, text, actions); box.append(row);
-      }
+      projectsJson = json; projects = list;
+      drawSideProjects(); drawProject();
     } catch (e) { say("phases-msg", e.message, true); }
   }
   // What the owner typed for each waiting phase, kept across the 3 s refresh; a focused answer box is never redrawn.
@@ -792,6 +862,29 @@ setInterval(poll, 2000);
     box.append(el("p", "O escribe tu propia respuesta abajo.", "muted"));
     return box;
   }
+  // The project view shows only the project picked in the side navigation.
+  function drawProject() {
+    const box = $("project-list"); box.replaceChildren();
+    for (const pr of projects.filter((p) => p.name === current)) {
+      const row = el("div", undefined, "proj"), name = el("b", pr.name), path = el("small", pr.repoPath);
+      const text = el("textarea"); text.maxLength = 8000; text.placeholder = "Petición de cambio en texto"; text.setAttribute("aria-label", "Petición para " + pr.name);
+      const send = el("button", "Enviar petición", "primary"); send.type = "button";
+      const msg = el("span", "", "msg"); msg.setAttribute("role", "status");
+      send.addEventListener("click", async () => {
+        send.disabled = true; msg.textContent = "Enviando…"; msg.className = "msg";
+        try { await api("POST", "/api/projects/" + encodeURIComponent(pr.name) + "/requests", { text: text.value }); text.value = ""; msg.textContent = "Petición enviada: la fábrica trabaja en segundo plano; mira Ejecuciones."; }
+        catch (e) { msg.textContent = e.message; msg.className = "msg err"; } finally { send.disabled = false; }
+      });
+      const actions = el("div", undefined, "row"); actions.append(send, msg);
+      row.append(name, path, text, actions); box.append(row);
+    }
+  }
+  // Keep the side navigation's current entry in step with the view the main script shows.
+  document.addEventListener("viewchange", (e) => {
+    view = e.detail;
+    for (const b of document.querySelectorAll("#plan-list [data-plan]")) b.setAttribute("aria-current", String(view === "plan" && b.dataset.plan === plan?.id));
+    for (const b of document.querySelectorAll("#side-projects [data-project]")) b.setAttribute("aria-current", String(view === "project" && b.dataset.project === current));
+  });
   async function loadPhases() {
     if (!current || $("phases-body").contains(document.activeElement) && document.activeElement.tagName === "TEXTAREA") return;
     try {
