@@ -27,6 +27,8 @@ const fake = (): PanelActions => {
     requestChange: rec("requestChange", { started: true }),
     phaseStatus: rec("phaseStatus", null),
     resolvePhase: rec("resolvePhase", { status: "pending" }),
+    advisePhase: rec("advisePhase", { planId: "p1" }),
+    buildApp: rec("buildApp", { started: true }),
   } as PanelActions;
 };
 
@@ -90,6 +92,38 @@ describe("panel server: routes", () => {
     expect(calls.at(-1)).toEqual(["requestChange", { project: "shop", text: "fix the footer" }]);
     expect((await post("/api/projects/shop/phases/p2/resolve", { decision: "retry" })).status).toBe(200);
     expect(calls.at(-1)).toEqual(["resolvePhase", { project: "shop", phaseId: "p2", decision: "retry" }]);
+  });
+
+  it("asks for a waiting phase's advice again, with the owner's draft, and refuses a draft that is not text or too long", async () => {
+    expect((await post("/api/projects/shop/phases/p2/advice", {})).status).toBe(200);
+    expect(calls.at(-1)).toEqual(["advisePhase", { project: "shop", phaseId: "p2" }]);
+    expect((await post("/api/projects/shop/phases/p2/advice", { draft: "sin servicios externos" })).status).toBe(200);
+    expect(calls.at(-1)).toEqual(["advisePhase", { project: "shop", phaseId: "p2", draft: "sin servicios externos" }]);
+    for (const bad of [{ draft: 1 }, { draft: "x".repeat(4001) }, { other: "x" }]) expect((await post("/api/projects/shop/phases/p2/advice", bad)).status).toBe(400);
+    expect((await post("/api/projects/shop/phases/p2/advice", {}, { "x-factory-token": "bad" })).status).toBe(403);
+  });
+
+  it("passes the owner's answer with a resolve, and refuses one that is not text or too long", async () => {
+    expect((await post("/api/projects/shop/phases/p2/resolve", { decision: "retry", answer: "Use the official API." })).status).toBe(200);
+    expect(calls.at(-1)).toEqual(["resolvePhase", { project: "shop", phaseId: "p2", decision: "retry", answer: "Use the official API." }]);
+    const before = calls.length;
+    for (const bad of [{ decision: "retry", answer: 1 }, { decision: "retry", answer: "x".repeat(4001) }]) expect((await post("/api/projects/shop/phases/p2/resolve", bad)).status).toBe(400);
+    expect(calls.length).toBe(before);
+  });
+
+  it("starts an app build with a strict schema and the same write guards", async () => {
+    const body = { name: "acme-shop", parent: "/work", owner: "acme" };
+    const ok = await post("/api/plans/p1/build", body);
+    expect([ok.status, await ok.json()]).toEqual([200, { started: true }]);
+    expect(calls.at(-1)).toEqual(["buildApp", { id: "p1", ...body }]);
+    const before = calls.length;
+    for (const bad of [{}, { ...body, extra: 1 }, { ...body, name: "" }, { ...body, owner: "x".repeat(40) }, { ...body, parent: "" }]) expect((await post("/api/plans/p1/build", bad)).status).toBe(400);
+    expect((await post("/api/plans/p1/build", body, { origin: "http://evil.test" })).status).toBe(403);
+    expect((await post("/api/plans/p1/build", body, { "x-factory-token": "0".repeat(64) })).status).toBe(403);
+    expect((await post("/api/plans/p1/build", body, { "content-type": "text/plain" })).status).toBe(415);
+    expect((await fetch(`${url}/api/plans/p1/build`)).status).toBe(405);
+    expect((await post("/api/plans/p1/build", { ...body, parent: "x".repeat(40 * 1024) })).status).toBe(413);
+    expect(calls.length).toBe(before);
   });
 
   it("answers 404 for unknown routes and 400 with the message (no stack) when an action fails", async () => {

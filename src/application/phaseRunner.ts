@@ -1,4 +1,5 @@
 import {
+  adviceProblem,
   initialState,
   mergeDecision,
   nextPhase,
@@ -7,11 +8,12 @@ import {
   updatePhase,
   type HumanDecision,
   type PhaseRunState,
+  type PhaseState,
   type PhaseRunStatus,
 } from "../domain/phases.ts";
 import { findVersion, type PlanRecord } from "../domain/plan.ts";
 import type { TaskOutcome } from "../domain/types.ts";
-import type { AuditLog, Merger, PhaseStateStore, PhaseTaskRunner } from "./ports.ts";
+import { AgentFailure, type AuditEvent, type AuditLog, type Merger, type PhaseAdvisor, type PhaseStateStore, type PhaseTaskRunner, type PlanStore } from "./ports.ts";
 
 export interface PhaseRunnerDeps {
   tasks: PhaseTaskRunner;
@@ -20,11 +22,15 @@ export interface PhaseRunnerDeps {
   audit: AuditLog;
   repoPath: string;
   now?: () => Date;
+  /** When set, a phase that stops for the owner gets the factory's advice on its causes. */
+  advisor?: PhaseAdvisor;
 }
 
 export interface PhaseRunResult {
   status: PhaseRunStatus;
   state: PhaseRunState;
+  /** The phase the owner decided while its advice was prepared: what follows is another run's to report. */
+  superseded?: string;
 }
 
 const auditId = (state: PhaseRunState, phaseId: string) => `phase-${state.planId}-${phaseId}`;
@@ -52,18 +58,21 @@ export async function runPhases(input: { record: PlanRecord }, deps: PhaseRunner
   if (!saved) await store.save(repoPath, state);
   // A phase left running means a run died halfway: its PR may exist, so a human decides instead of a blind rerun.
   for (const p of state.phases.filter((x) => x.status === "running")) {
-    state = updatePhase(state, p.id, { status: "waiting-human", reason: "interrupted: a previous run did not finish this phase" }, now());
+    const reason = "interrupted: a previous run did not finish this phase";
+    state = updatePhase(state, p.id, { status: "waiting-human", reason, reasons: [reason] }, now());
     await store.save(repoPath, state);
   }
 
   for (let phase = nextPhase(state); phase; phase = nextPhase(state)) {
     const spec = plan.phases.find((p) => p.id === phase!.id)!;
-    state = updatePhase(state, phase.id, { status: "running", reason: undefined }, now());
+    // The owner's answer to the last stop goes with the phase, so the next spec and build follow it.
+    const answer = phase.answer ? { answer: { text: phase.answer.text, reasons: phase.answer.reasons } } : {};
+    state = updatePhase(state, phase.id, { status: "running", reason: undefined, reasons: undefined, advice: undefined, adviceError: undefined }, now());
     await store.save(repoPath, state);
 
     let outcome: TaskOutcome;
     try {
-      outcome = await tasks.run({ id: spec.id, title: spec.title, goal: spec.goal, tasks: spec.tasks });
+      outcome = await tasks.run({ id: spec.id, title: spec.title, goal: spec.goal, tasks: spec.tasks, ...answer });
     } catch (error) {
       outcome = { status: "failed", reason: errorText(error), costUsd: 0 };
     }
@@ -74,15 +83,17 @@ export async function runPhases(input: { record: PlanRecord }, deps: PhaseRunner
 
     const decision = mergeDecision(outcome);
     let reason = decision.merge ? undefined : decision.reason;
+    let reasons = decision.merge ? undefined : decision.reasons;
     if (decision.merge) {
       try {
         const opened = outcome as Extract<TaskOutcome, { status: "pr-opened" }>;
         await merger.merge(opened.prUrl, opened.headSha);
       } catch (error) {
         reason = `the merge failed: ${errorText(error)}`;
+        reasons = [reason];
       }
     }
-    state = updatePhase(state, phase.id, reason === undefined ? { ...facts, status: "merged" } : { ...facts, status: "waiting-human", reason }, now());
+    state = updatePhase(state, phase.id, reason === undefined ? { ...facts, status: "merged" } : { ...facts, status: "waiting-human", reason, reasons }, now());
     await store.save(repoPath, state);
     await audit.record({
       taskId: auditId(state, phase.id),
@@ -91,25 +102,109 @@ export async function runPhases(input: { record: PlanRecord }, deps: PhaseRunner
       costUsd: outcome.costUsd,
       detail: { ...facts, reason },
     });
-    if (reason !== undefined) break;
+    if (reason !== undefined) {
+      if (deps.advisor) {
+        // The advice is best effort: nothing in it may fail the run, whose phase already waits with its causes.
+        try {
+          const advised = await advise(state, record, phase.id, { ...deps, advisor: deps.advisor });
+          // Superseded only when the owner decided the phase; newer advice from a re-ask leaves it waiting as before.
+          const now = advised.state.phases.find((p) => p.id === phase.id);
+          if (advised.dropped && now?.status !== "waiting-human") return { status: runStatus(advised.state), state: advised.state, superseded: phase.id };
+          state = advised.state;
+        } catch {
+          // The phase stays waiting-human as saved above; the panel shows the plain causes.
+        }
+      }
+      break;
+    }
   }
   return { status: runStatus(state), state };
 }
 
-/** The human's decision for a phase that is waiting: merged by hand, retry, or skip. Only a waiting phase can be resolved. */
+/**
+ * The human's decision for a phase that is waiting: merged by hand, retry, or skip. Only a waiting phase can be resolved.
+ * A retry may carry the owner's answer to the causes that stopped it.
+ */
 export async function resolvePhase(
   repoPath: string,
   phaseId: string,
   decision: HumanDecision,
   deps: Pick<PhaseRunnerDeps, "store" | "audit" | "now">,
+  answer?: string,
 ): Promise<PhaseRunResult> {
   const current = await deps.store.load(repoPath);
   if (!current) throw new Error("No phases have run in this project yet.");
   const at = (deps.now ?? (() => new Date()))().toISOString();
-  const state = resolveDecision(current, phaseId, decision, at);
+  const state = resolveDecision(current, phaseId, decision, at, answer);
   await deps.store.save(repoPath, state);
-  await deps.audit.record({ taskId: auditId(state, phaseId), step: "phase:resolved", outcome: "info", detail: { decision } });
+  const text = answer?.trim();
+  await deps.audit.record({ taskId: auditId(state, phaseId), step: "phase:resolved", outcome: "info", detail: text ? { decision, answer: text } : { decision } });
   return { status: runStatus(state), state };
+}
+
+/**
+ * Asks the factory again for advice on a phase waiting for the owner, with what they have written so far (`draft`), and
+ * stores it in place of the old advice. A failed call is stored as `adviceError`; it never changes the phase's status.
+ */
+export async function advisePhase(
+  repoPath: string,
+  phaseId: string,
+  deps: Pick<PhaseRunnerDeps, "store" | "audit" | "now"> & { advisor: PhaseAdvisor; plans: PlanStore },
+  draft?: string,
+): Promise<PhaseRunState> {
+  const state = await deps.store.load(repoPath);
+  if (!state) throw new Error("No phases have run in this project yet.");
+  const phase = state.phases.find((p) => p.id === phaseId);
+  if (!phase) throw new Error(`The plan has no phase "${phaseId}".`);
+  if (phase.status !== "waiting-human") throw new Error(`Phase "${phaseId}" is ${phase.status}, not waiting-human.`);
+  const record = await deps.plans.load(state.planId);
+  if (!record) throw new Error(`Plan "${state.planId}" not found.`);
+  const advised = await advise(state, record, phaseId, { ...deps, repoPath }, draft?.trim() || undefined);
+  if (advised.dropped) throw new Error(`Phase "${phaseId}" changed while the advice was prepared; ask for it again.`);
+  return advised.state;
+}
+
+/** One advice call for a waiting phase, saved with the phase and audited with its cost; failures become `adviceError`. */
+async function advise(
+  state: PhaseRunState,
+  record: PlanRecord,
+  phaseId: string,
+  deps: Pick<PhaseRunnerDeps, "store" | "audit" | "now" | "repoPath"> & { advisor: PhaseAdvisor },
+  draft?: string,
+): Promise<{ state: PhaseRunState; dropped: boolean }> {
+  const at = (deps.now ?? (() => new Date()))().toISOString();
+  const phase = state.phases.find((p) => p.id === phaseId)!;
+  const spec = findVersion(record, state.planVersion)?.plan.phases.find((p) => p.id === phaseId);
+  const input = {
+    idea: record.idea,
+    phase: { id: phase.id, title: phase.title, goal: spec?.goal ?? "", tasks: spec?.tasks ?? [] },
+    reasons: phase.reasons ?? (phase.reason ? [phase.reason] : []),
+    ...(draft ? { draft } : {}),
+  };
+  let patch: Partial<PhaseState>;
+  let event: Omit<AuditEvent, "taskId" | "step">;
+  try {
+    const result = await deps.advisor.advise(input);
+    const problem = adviceProblem(result.output.decisions);
+    if (problem) throw new AgentFailure(`the advice broke its rules: ${problem}`, result.costUsd);
+    patch = { advice: { decisions: result.output.decisions, costUsd: result.costUsd, model: result.model, at }, adviceError: undefined };
+    event = { outcome: "ok", model: result.model, costUsd: result.costUsd, detail: { decisions: result.output.decisions.length } };
+  } catch (error) {
+    patch = { advice: undefined, adviceError: errorText(error) };
+    event = { outcome: "error", costUsd: error instanceof AgentFailure ? error.costUsd : 0, detail: { error: errorText(error) } };
+  }
+  const log = (e: Omit<AuditEvent, "taskId" | "step">) => deps.audit.record({ taskId: auditId(state, phaseId), step: "phase:advice", ...e });
+  // The call takes a while and the owner may decide meanwhile: the advice applies only to the phase as it was asked about.
+  const current = await deps.store.load(deps.repoPath);
+  const now = current?.phases.find((p) => p.id === phaseId);
+  if (!current || now?.status !== "waiting-human" || now.updatedAt !== phase.updatedAt) {
+    await log({ outcome: "info", costUsd: event.costUsd, detail: { dropped: "the phase changed while the advice was prepared" } });
+    return { state: current ?? state, dropped: true };
+  }
+  const next = updatePhase(current, phaseId, patch, at);
+  await deps.store.save(deps.repoPath, next);
+  await log(event);
+  return { state: next, dropped: false };
 }
 
 const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));

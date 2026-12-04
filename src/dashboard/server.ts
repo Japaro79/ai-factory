@@ -44,7 +44,9 @@ async function loadDir({ project, dir }: RunSource): Promise<ProjectRun[]> {
             return []; // a line being written right now
           }
         });
-      if (!lines.length) return undefined;
+      // A phase run records its phase decisions ("phase:merged", "phase:waiting-human") apart from the task run of
+      // the phase; the phases view shows them, and as a run they would never end.
+      if (!lines.length || lines.every((l) => l.step.startsWith("phase:"))) return undefined;
       const run = summarizeRun(lines);
       return { ...run, project, key: `${project}/${run.taskId}` };
     }),
@@ -71,14 +73,26 @@ const ROUTES: Route[] = [
   { method: "POST", pattern: /^\/api\/ideas$/, schema: z.strictObject({ text, platform: z.enum(PLATFORMS), dryRun }), run: (a, _p, b) => a.newIdea(b) },
   { method: "POST", pattern: /^\/api\/plans\/([^/]+)\/revise$/, schema: z.strictObject({ text, dryRun }), run: (a, [id], b) => a.revisePlan({ id: id!, ...b }) },
   { method: "POST", pattern: /^\/api\/plans\/([^/]+)\/approve$/, schema: z.strictObject({ version: z.number().int().min(1).optional() }), run: (a, [id], b) => a.approvePlan({ id: id!, version: b.version }) },
+  {
+    method: "POST",
+    pattern: /^\/api\/plans\/([^/]+)\/build$/,
+    schema: z.strictObject({ name: z.string().trim().min(1).max(64), parent: z.string().trim().min(1).max(1024), owner: z.string().trim().min(1).max(39) }),
+    run: (a, [id], b) => a.buildApp({ id: id!, name: b.name, parent: b.parent, owner: b.owner }),
+  },
   { method: "GET", pattern: /^\/api\/projects$/, run: (a) => a.listProjects() },
   { method: "POST", pattern: /^\/api\/projects\/([^/]+)\/requests$/, schema: z.strictObject({ text }), run: (a, [project], b) => a.requestChange({ project: project!, text: b.text }) },
   { method: "GET", pattern: /^\/api\/projects\/([^/]+)\/phases$/, run: async (a, [project]) => ({ state: await a.phaseStatus(project!) }) },
   {
     method: "POST",
     pattern: /^\/api\/projects\/([^/]+)\/phases\/([^/]+)\/resolve$/,
-    schema: z.strictObject({ decision: z.enum(HUMAN_DECISIONS as [string, ...string[]]) }),
-    run: (a, [project, phaseId], b) => a.resolvePhase({ project: project!, phaseId: phaseId!, decision: b.decision }),
+    schema: z.strictObject({ decision: z.enum(HUMAN_DECISIONS as [string, ...string[]]), answer: z.string().max(4000).optional() }),
+    run: (a, [project, phaseId], b) => a.resolvePhase({ project: project!, phaseId: phaseId!, decision: b.decision, ...(b.answer === undefined ? {} : { answer: b.answer }) }),
+  },
+  {
+    method: "POST",
+    pattern: /^\/api\/projects\/([^/]+)\/phases\/([^/]+)\/advice$/,
+    schema: z.strictObject({ draft: z.string().max(4000).optional() }),
+    run: (a, [project, phaseId], b) => a.advisePhase({ project: project!, phaseId: phaseId!, ...(b.draft === undefined ? {} : { draft: b.draft }) }),
   },
 ];
 

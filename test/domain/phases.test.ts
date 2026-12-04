@@ -87,7 +87,7 @@ describe("mergeDecision (the strict policy, decided by code)", () => {
 
   it("stops on a failed outcome, such as the cost limit", () => {
     const d = mergeDecision({ status: "failed", reason: "cost budget exceeded: $16.00 > $15.00", costUsd: 16 });
-    expect(d).toEqual({ merge: false, reason: "the run failed: cost budget exceeded: $16.00 > $15.00" });
+    expect(d).toEqual({ merge: false, reason: "the run failed: cost budget exceeded: $16.00 > $15.00", reasons: ["the run failed: cost budget exceeded: $16.00 > $15.00"] });
   });
 });
 
