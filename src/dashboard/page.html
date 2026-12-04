@@ -770,10 +770,11 @@ setInterval(poll, 2000);
   // the answer box, which the owner can still edit. Without advice the plain causes and the answer box are enough.
   function adviceBox(ph, key, area) {
     const box = el("div", undefined, "advice");
-    if (!ph.advice) {
-      if (ph.adviceError) box.append(el("p", "No se pudo preparar el consejo (" + ph.adviceError + "). Decide con las causas de arriba.", "muted"));
-      return box;
-    }
+    // A failed call keeps any earlier advice, so its note goes above that advice, or alone when there is none.
+    if (ph.adviceError) box.append(el("p", ph.advice
+      ? "No se pudo actualizar el consejo (" + ph.adviceError + "). Se muestra el consejo anterior."
+      : "No se pudo preparar el consejo (" + ph.adviceError + "). Decide con las causas de arriba.", "muted"));
+    if (!ph.advice) return box;
     box.append(el("h4", "Consejo de la fábrica"));
     // Choices belong to this piece of advice; newer advice (from the CLI or a re-ask) starts them over.
     const picked = picks[key]?.at === ph.advice.at ? picks[key].sel : (picks[key] = { at: ph.advice.at, sel: {} }).sel;

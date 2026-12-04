@@ -132,11 +132,11 @@ export async function resolvePhase(
   deps: Pick<PhaseRunnerDeps, "store" | "audit" | "now">,
   answer?: string,
 ): Promise<PhaseRunResult> {
-  const current = await deps.store.load(repoPath);
-  if (!current) throw new Error("No phases have run in this project yet.");
   const at = (deps.now ?? (() => new Date()))().toISOString();
-  const state = resolveDecision(current, phaseId, decision, at, answer);
-  await deps.store.save(repoPath, state);
+  const state = (await change(deps.store, repoPath, (current) => {
+    if (!current) throw new Error("No phases have run in this project yet.");
+    return resolveDecision(current, phaseId, decision, at, answer);
+  }))!;
   const text = answer?.trim();
   await deps.audit.record({ taskId: auditId(state, phaseId), step: "phase:resolved", outcome: "info", detail: text ? { decision, answer: text } : { decision } });
   return { status: runStatus(state), state };
@@ -190,21 +190,38 @@ async function advise(
     patch = { advice: { decisions: result.output.decisions, costUsd: result.costUsd, model: result.model, at }, adviceError: undefined };
     event = { outcome: "ok", model: result.model, costUsd: result.costUsd, detail: { decisions: result.output.decisions.length } };
   } catch (error) {
-    patch = { advice: undefined, adviceError: errorText(error) };
+    // A failed re-ask keeps the advice the owner already had; only the error is new.
+    patch = { adviceError: errorText(error) };
     event = { outcome: "error", costUsd: error instanceof AgentFailure ? error.costUsd : 0, detail: { error: errorText(error) } };
   }
-  const log = (e: Omit<AuditEvent, "taskId" | "step">) => deps.audit.record({ taskId: auditId(state, phaseId), step: "phase:advice", ...e });
-  // The call takes a while and the owner may decide meanwhile: the advice applies only to the phase as it was asked about.
-  const current = await deps.store.load(deps.repoPath);
-  const now = current?.phases.find((p) => p.id === phaseId);
-  if (!current || now?.status !== "waiting-human" || now.updatedAt !== phase.updatedAt) {
-    await log({ outcome: "info", costUsd: event.costUsd, detail: { dropped: "the phase changed while the advice was prepared" } });
-    return { state: current ?? state, dropped: true };
-  }
-  const next = updatePhase(current, phaseId, patch, at);
-  await deps.store.save(deps.repoPath, next);
-  await log(event);
-  return { state: next, dropped: false };
+  // The audit is best effort: once the advice is saved, a failing log must not report the call as failed.
+  const log = (e: Omit<AuditEvent, "taskId" | "step">) => deps.audit.record({ taskId: auditId(state, phaseId), step: "phase:advice", ...e }).catch(() => undefined);
+  // The call takes a while and the owner may decide meanwhile: the advice applies only to the phase as it was asked
+  // about, checked and saved in one locked update so a decision cannot land in between.
+  let dropped = false;
+  const after = await change(deps.store, deps.repoPath, (current) => {
+    const now = current?.phases.find((p) => p.id === phaseId);
+    if (!current || now?.status !== "waiting-human" || now.updatedAt !== phase.updatedAt) {
+      dropped = true;
+      return undefined;
+    }
+    return updatePhase(current, phaseId, patch, at);
+  });
+  await log(dropped ? { outcome: "info", costUsd: event.costUsd, detail: { dropped: "the phase changed while the advice was prepared" } } : event);
+  return { state: after ?? state, dropped };
+}
+
+/** A read-modify-write of the phase state: locked when the store offers `update`, load then save otherwise. */
+async function change(
+  store: PhaseStateStore,
+  repoPath: string,
+  fn: (state: PhaseRunState | undefined) => PhaseRunState | undefined,
+): Promise<PhaseRunState | undefined> {
+  if (store.update) return store.update(repoPath, fn);
+  const current = await store.load(repoPath);
+  const next = fn(current);
+  if (next) await store.save(repoPath, next);
+  return next ?? current;
 }
 
 const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));

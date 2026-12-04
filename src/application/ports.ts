@@ -135,6 +135,11 @@ export interface Merger {
 export interface PhaseStateStore {
   load(repoPath: string): Promise<PhaseRunState | undefined>;
   save(repoPath: string, state: PhaseRunState): Promise<void>;
+  /**
+   * Read-modify-write that no other writer can interleave with; `change` returning undefined saves nothing. Returns the
+   * state after it. Stores without it are updated with load then save.
+   */
+  update?(repoPath: string, change: (state: PhaseRunState | undefined) => PhaseRunState | undefined | Promise<PhaseRunState | undefined>): Promise<PhaseRunState | undefined>;
 }
 
 /** Runs one phase through the factory pipeline (spec, build, checks, reviews, approval, risk gate, PR). */

@@ -114,6 +114,9 @@ describe("panel page", () => {
     expect(box).toContain("O escribe tu propia respuesta abajo.");
     // No advice (or a failed call): the plain causes and the answer box stay, with a note.
     expect(box).toContain("ph.adviceError");
+    // A failed re-ask keeps the earlier advice: the note shows above it, not instead of it.
+    expect(box).toMatch(/if \(ph\.adviceError\) box\.append\([\s\S]*?if \(!ph\.advice\) return box;/);
+    expect(box).toContain("Se muestra el consejo anterior.");
     expect(box).not.toMatch(/innerHTML|outerHTML|insertAdjacentHTML/);
     expect(script).toContain("row.append(adviceBox(ph, key, area), area);");
   });

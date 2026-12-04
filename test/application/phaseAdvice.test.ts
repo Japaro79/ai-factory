@@ -217,6 +217,45 @@ describe("advice for a waiting phase", () => {
   });
 });
 
+describe("advice hardening", () => {
+  it("keeps the advice the owner had when asking again fails, recording only the error", async () => {
+    const t = setup([opened("high")], new FakeAdvisor(async () => ({ decisions: DECISIONS })));
+    await runPhases({ record }, t.deps);
+    const failing = new FakeAdvisor(new AgentFailure("agent ended with error_max_budget_usd", 0.5));
+    let tick = 0;
+    const state = await advisePhase("/repo/tr", "p1", { store: t.store, audit: t.deps.audit, advisor: failing, plans, now: () => new Date(NOW.getTime() + 1000 * ++tick) });
+    expect(state.phases[0]!.advice?.decisions).toEqual(DECISIONS);
+    expect(state.phases[0]!.adviceError).toBe("agent ended with error_max_budget_usd");
+    expect(t.store.state!.phases[0]!.advice?.decisions).toEqual(DECISIONS);
+  });
+
+  it("does not fail a re-ask whose advice was saved when the audit log fails afterwards", async () => {
+    const t = setup([opened("high")], new FakeAdvisor(async () => ({ decisions: DECISIONS })));
+    await runPhases({ record }, t.deps);
+    const audit = { record: async (e: AuditEvent) => { if (e.step === "phase:advice") throw new Error("audit down"); } };
+    const state = await advisePhase("/repo/tr", "p1", { store: t.store, audit, advisor: new FakeAdvisor(async () => ({ decisions: DECISIONS })), plans, now: () => new Date(NOW.getTime() + 5000) });
+    expect(state.phases[0]!.advice?.decisions).toEqual(DECISIONS);
+  });
+
+  it("writes the advice and the owner's decision through the store's locked update when it has one", async () => {
+    const t = setup([opened("high")], new FakeAdvisor(async () => ({ decisions: DECISIONS })));
+    const updates: string[] = [];
+    const locked = Object.assign(t.store, {
+      update: async (_repo: string, fn: (s: PhaseRunState | undefined) => PhaseRunState | undefined) => {
+        updates.push("update");
+        const next = fn(t.store.state);
+        if (next) t.store.state = structuredClone(next);
+        return t.store.state;
+      },
+    });
+    await runPhases({ record }, { ...t.deps, store: locked });
+    expect(updates).toHaveLength(1);
+    await resolvePhase("/repo/tr", "p1", "skip", { ...t.deps, store: locked });
+    expect(updates).toHaveLength(2);
+    expect(t.store.state!.phases[0]!.status).toBe("skipped");
+  });
+});
+
 describe("adviceProblem", () => {
   it("accepts one or more decisions with 2 to 4 options and a recommendation among them", () => {
     expect(adviceProblem(DECISIONS)).toBeUndefined();

@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -75,6 +75,50 @@ describe("JsonPhaseStateStore", () => {
     await mkdir(join(repo, ".factory"));
     await writeFile(join(repo, ".factory", "phases.json"), '{"planId": 1}', "utf8");
     await expect(new JsonPhaseStateStore().load(repo)).rejects.toThrow(/Malformed phases file/);
+  });
+});
+
+describe("JsonPhaseStateStore.update", () => {
+  const bump = (s: PhaseRunState | undefined) => ({ ...s!, planVersion: s!.planVersion + 1 });
+  const pause = () => new Promise((r) => setTimeout(r, 20));
+
+  it("runs read-modify-write updates one at a time, so concurrent updates all persist", async () => {
+    const store = new JsonPhaseStateStore();
+    await store.save(repo, state);
+    await Promise.all(Array.from({ length: 5 }, () => store.update(repo, async (s) => { await pause(); return bump(s); })));
+    expect((await store.load(repo))?.planVersion).toBe(state.planVersion + 5);
+    expect(await readdir(join(repo, ".factory"))).toEqual(["phases.json"]);
+  });
+
+  it("saves nothing when the update returns undefined, and still releases the lock", async () => {
+    const store = new JsonPhaseStateStore();
+    await store.save(repo, state);
+    expect(await store.update(repo, () => undefined)).toEqual(state);
+    expect((await store.update(repo, bump))?.planVersion).toBe(state.planVersion + 1);
+  });
+
+  it("releases the lock when the update throws", async () => {
+    const store = new JsonPhaseStateStore();
+    await store.save(repo, state);
+    await expect(store.update(repo, () => { throw new Error("refused"); })).rejects.toThrow("refused");
+    expect((await store.update(repo, bump))?.planVersion).toBe(state.planVersion + 1);
+  });
+
+  it("takes over a stale lock and waits a bounded time for a held one", async () => {
+    const store = new JsonPhaseStateStore({ lockWaitMs: 100, staleLockMs: 1000 });
+    await store.save(repo, state);
+    const lock = join(repo, ".factory", "phases.json.lock");
+    await writeFile(lock, "12345", "utf8");
+    await expect(store.update(repo, bump)).rejects.toThrow(/locked/);
+    const old = new Date(Date.now() - 5000);
+    await utimes(lock, old, old);
+    expect((await store.update(repo, bump))?.planVersion).toBe(state.planVersion + 1);
+  });
+
+  it("lets many saves run at once in one process without their temp files colliding", async () => {
+    const store = new JsonPhaseStateStore();
+    await Promise.all(Array.from({ length: 10 }, (_, i) => store.save(repo, { ...state, planVersion: i + 1 })));
+    expect(await readdir(join(repo, ".factory"))).toEqual(["phases.json"]);
   });
 });
 
