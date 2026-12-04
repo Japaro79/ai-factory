@@ -72,7 +72,9 @@ export class JsonPhaseStateStore implements PhaseStateStore {
     const token = `${process.pid}-${randomUUID()}`;
     const deadline = Date.now() + (this.options.lockWaitMs ?? 10_000);
     const staleMs = this.options.staleLockMs ?? 30_000;
-    for (;;) {
+    // Once the deadline has passed, one last attempt runs before giving up: a takeover that ate the remaining wait must not
+    // fail on a lock it has just freed.
+    for (let lastAttempt = false; ; ) {
       if (await createLock(file, token)) {
         // The heartbeat keeps a slow but live holder from looking stale; it stops before the release.
         const beat = setInterval(() => void utimes(file, new Date(), new Date()).catch(() => undefined), Math.max(5, Math.floor(staleMs / 4)));
@@ -83,7 +85,11 @@ export class JsonPhaseStateStore implements PhaseStateStore {
         };
       }
       await this.takeOverIfStale(file);
-      if (Date.now() > deadline) throw new LockTimeoutError(`The phases file is locked by another process (${file}); try again.`);
+      if (lastAttempt) throw new LockTimeoutError(`The phases file is locked by another process (${file}); try again.`);
+      if (Date.now() > deadline) {
+        lastAttempt = true;
+        continue;
+      }
       await new Promise((r) => setTimeout(r, 20));
     }
   }
