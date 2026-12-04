@@ -67,25 +67,31 @@ export class JsonPhaseStateStore implements PhaseStateStore {
     const dir = join(repoPath, ".factory");
     await mkdir(dir, { recursive: true });
     const file = join(dir, "phases.json.lock");
+    // Each hold writes its own token, so only its holder releases it and a takeover can tell a stale lock from a new one.
+    const token = `${process.pid}-${randomUUID()}`;
     const deadline = Date.now() + (this.options.lockWaitMs ?? 10_000);
     for (;;) {
-      try {
-        const handle = await open(file, "wx");
-        await handle.writeFile(String(process.pid));
-        await handle.close();
-        return () => rm(file, { force: true });
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-      }
-      const held = await stat(file).catch(() => undefined);
-      if (held && Date.now() - held.mtimeMs > (this.options.staleLockMs ?? 30_000)) {
-        await rm(file, { force: true });
-        continue;
-      }
+      if (await createLock(file, token)) return () => releaseLock(file, token);
+      await this.takeOverIfStale(file);
       if (Date.now() > deadline) throw new Error(`The phases file is locked by another process (${file}); try again.`);
       await new Promise((r) => setTimeout(r, 20));
     }
   }
+
+  /**
+   * Removes a lock older than `staleLockMs` (its holder died). It is moved aside first, so only one waiter takes it over;
+   * a waiter that moved a lock someone had just taken instead (another token) puts it back for its owner.
+   */
+  private async takeOverIfStale(file: string): Promise<void> {
+    const seen = await readFile(file, "utf8").catch(() => undefined);
+    const held = await stat(file).catch(() => undefined);
+    if (seen === undefined || !held || Date.now() - held.mtimeMs <= (this.options.staleLockMs ?? 30_000)) return;
+    const moved = `${file}.${randomUUID()}.stale`;
+    if (!(await rename(file, moved).then(() => true, () => false))) return;
+    if ((await readFile(moved, "utf8").catch(() => undefined)) === seen) await rm(moved, { force: true });
+    else await rename(moved, file).catch(() => rm(moved, { force: true }));
+  }
+
 
   async save(repoPath: string, state: PhaseRunState): Promise<void> {
     const dir = join(repoPath, ".factory");
@@ -119,6 +125,34 @@ export async function readAppPlanId(repoPath: string): Promise<string | undefine
   } catch (error) {
     throw new Error(`Malformed app file ${file}: ${error instanceof Error ? error.message : error}`);
   }
+}
+
+/** Windows reports a lock file being deleted by another process as EPERM, EACCES or EBUSY, not EEXIST: all mean "busy". */
+const BUSY = new Set(["EEXIST", "EPERM", "EACCES", "EBUSY"]);
+
+/** Creates the lock file with `token` if it does not exist; false when another holder has it. */
+async function createLock(file: string, token: string): Promise<boolean> {
+  let handle;
+  try {
+    handle = await open(file, "wx");
+  } catch (error) {
+    if (BUSY.has((error as NodeJS.ErrnoException).code ?? "")) return false;
+    throw error;
+  }
+  try {
+    await handle.writeFile(token);
+  } catch (error) {
+    await handle.close().catch(() => undefined);
+    await rm(file, { force: true });
+    throw error;
+  }
+  await handle.close();
+  return true;
+}
+
+/** Removes the lock only while it still holds our token: a lock taken over by someone else is theirs. */
+async function releaseLock(file: string, token: string): Promise<void> {
+  if ((await readFile(file, "utf8").catch(() => undefined)) === token) await rm(file, { force: true });
 }
 
 /** Windows refuses a rename onto a file another rename is replacing (EPERM, EACCES, EBUSY); retry it briefly. */
