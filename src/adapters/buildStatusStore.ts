@@ -10,6 +10,7 @@ const buildSchema = z.object({
   dir: z.string().optional(),
   repoUrl: z.string().optional(),
   error: z.string().optional(),
+  pid: z.number().int().positive().optional(),
   startedAt: z.string(),
   updatedAt: z.string(),
 });

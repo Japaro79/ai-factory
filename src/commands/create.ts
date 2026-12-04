@@ -49,7 +49,7 @@ export async function createCommand(args: CreateArgs, deps: CreateCommandDeps): 
   const record = (patch: Parameters<typeof recordBuild>[2]) => (args.runPhases && deps.build ? recordBuild(deps.build, planId, patch).catch(() => undefined) : Promise.resolve(undefined));
   let result: CreateResult | undefined;
   try {
-    await record({ status: "starting", project: name });
+    await record({ status: "starting", project: name, pid: process.pid });
     await record({ status: "creating" });
     result = await createProject({ planId, name, parentDir: args.parent, owner: args.owner, dryRun: args.dryRun }, deps);
     const lines = [`Created ${result.dir} (${result.files.length} files, 1 commit).`];

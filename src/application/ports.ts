@@ -202,6 +202,8 @@ export interface BuildStatus {
   dir?: string;
   repoUrl?: string;
   error?: string;
+  /** The process that builds; a running step whose process is gone is stale. */
+  pid?: number;
   startedAt: string;
   updatedAt: string;
 }

@@ -608,6 +608,7 @@ setInterval(poll, 2000);
   function syncLocks() {
     const approved = !!plan && plan.status === "approved";
     $("revise-go").disabled = approved; $("approve-go").disabled = approved; $("revise-text").disabled = approved;
+    $("build-go").disabled = buildActive();
   }
   function drawPlan() {
     const body = $("plan-body"); body.replaceChildren();
@@ -640,7 +641,7 @@ setInterval(poll, 2000);
   const recall = (key) => { try { return localStorage.getItem(key) || ""; } catch { return ""; } };
   const slug = (text) => String(text || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").split("-").slice(0, 3).join("-").slice(0, 40) || "mi-app";
   let formFor = null, buildPhases = null;
-  const buildActive = () => !!plan?.build && ACTIVE.includes(plan.build.status);
+  const buildActive = () => !!plan?.build && (plan.build.running ?? ACTIVE.includes(plan.build.status));
   function drawBuild() {
     const approved = plan?.status === "approved";
     $("build-view").hidden = !approved;

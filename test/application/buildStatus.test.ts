@@ -24,4 +24,16 @@ describe("recordBuild", () => {
     expect(["done", "failed", "waiting-human"].map((status) => isBuildActive({ status, ...at } as BuildStatus))).toEqual([false, false, false]);
     expect(isBuildActive(undefined)).toBe(false);
   });
+
+  it("does not count a running step whose build process is gone, nor a start that never got a process", () => {
+    const now = new Date("2026-12-04T10:00:00Z");
+    const alive = (pid: number) => pid === 42;
+    const rec = (over: Partial<BuildStatus>) => ({ status: "building-phases", startedAt: "x", updatedAt: now.toISOString(), ...over }) as BuildStatus;
+    expect(isBuildActive(rec({ pid: 42 }), { isAlive: alive, now })).toBe(true);
+    expect(isBuildActive(rec({ pid: 7 }), { isAlive: alive, now })).toBe(false);
+    // The panel writes "starting" before the child records its pid: active for a minute, then stale.
+    expect(isBuildActive(rec({ status: "starting", updatedAt: "2026-12-04T09:59:30Z" }), { isAlive: alive, now })).toBe(true);
+    expect(isBuildActive(rec({ status: "starting", updatedAt: "2026-12-04T09:58:00Z" }), { isAlive: alive, now })).toBe(false);
+    expect(isBuildActive(rec({ status: "done", pid: 42 }), { isAlive: alive, now })).toBe(false);
+  });
 });

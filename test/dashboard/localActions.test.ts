@@ -134,6 +134,28 @@ describe("localActions", () => {
       expect((await build().load(id))?.error).toBeUndefined();
     });
 
+    it("starts only one build when two requests for the same plan arrive at once", async () => {
+      const a = actions();
+      const id = await approved(a);
+      const results = await Promise.allSettled([a.buildApp(input(id)), a.buildApp(input(id))]);
+      expect(results.map((r) => r.status).sort()).toEqual(["fulfilled", "rejected"]);
+      expect(String((results.find((r) => r.status === "rejected") as PromiseRejectedResult).reason)).toMatch(/already running/);
+      expect(spawned).toHaveLength(1);
+    });
+
+    it("allows a new build when the recorded build process is gone", async () => {
+      const a = actions();
+      const id = await approved(a);
+      const now = new Date().toISOString();
+      await build().save(id, { status: "building-phases", project: "acme-shop", pid: 2147483646, startedAt: now, updatedAt: now });
+      expect((await a.getPlan(id)).build).toMatchObject({ status: "building-phases", running: false });
+      await build().save(id, { status: "building-phases", project: "acme-shop", pid: process.pid, startedAt: now, updatedAt: now });
+      expect((await a.getPlan(id)).build).toMatchObject({ running: true });
+      await build().save(id, { status: "building-phases", project: "acme-shop", pid: 2147483646, startedAt: now, updatedAt: now });
+      await a.buildApp(input(id));
+      expect(spawned).toHaveLength(1);
+    });
+
     it("refuses a bad name, owner or parent before writing or spawning", async () => {
       const a = actions();
       const id = await approved(a);

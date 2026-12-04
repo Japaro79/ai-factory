@@ -195,7 +195,7 @@ describe("factory create --run-phases", () => {
     expect(r.output).toContain("Private repository: https://github.com/acme/stub-repo");
     expect(r.output).toContain("p1  merged  https://github.com/acme/acme-shop/pull/1");
     expect(r.output).toContain("All phases are done.");
-    expect(await builds().load(id)).toMatchObject({ status: "done", project: "acme-shop", dir: proj, repoUrl: "https://github.com/acme/stub-repo" });
+    expect(await builds().load(id)).toMatchObject({ status: "done", project: "acme-shop", dir: proj, repoUrl: "https://github.com/acme/stub-repo", pid: process.pid });
     expect((await builds().load(id))?.error).toBeUndefined();
     expect((await new ProjectRegistry(registryFile()).list()).map((p) => p.name)).toEqual(["acme-shop"]);
   });

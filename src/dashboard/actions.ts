@@ -23,7 +23,7 @@ export interface PlanSummary {
 export interface PanelActions {
   listPlans(): Promise<PlanSummary[]>;
   /** The plan with its build progress (`null` when no build was started). */
-  getPlan(id: string): Promise<PlanRecord & { build?: BuildStatus | null }>;
+  getPlan(id: string): Promise<PlanRecord & { build?: (BuildStatus & { running: boolean }) | null }>;
   newIdea(input: { text: string; platform: Platform; dryRun: boolean }): Promise<PlanRecord>;
   revisePlan(input: { id: string; text: string; dryRun: boolean }): Promise<PlanRecord>;
   approvePlan(input: { id: string; version?: number }): Promise<PlanRecord>;
@@ -56,11 +56,18 @@ export function localActions(deps: LocalActionsDeps): PanelActions {
     if (!found) throw new Error(`Unknown project "${name}". Register it with: factory add --repo <path>`);
     return found;
   };
+  /** Plans whose build request is being handled right now, in this panel process. */
+  const claimed = new Set<string>();
   const planDeps = async (dryRun: boolean): Promise<PlanDeps> => ({ store: deps.plans, planner: await deps.planner({ dryRun }), memory: dryRun ? undefined : deps.memory });
   return {
     listPlans: async () =>
       (await deps.plans.list()).map((r) => ({ id: r.id, platform: r.platform, status: r.status, versions: r.versions.length, approvedVersion: r.approvedVersion ?? null })),
-    getPlan: async (id) => ({ ...(await loadPlan(deps.plans, id)), build: (await deps.build.load(id)) ?? null }),
+    getPlan: async (id) => {
+      const plan = await loadPlan(deps.plans, id);
+      const build = await deps.build.load(id);
+      // `running` is whether the build process is really alive, so the panel stops waiting for one that died.
+      return { ...plan, build: build ? { ...build, running: isBuildActive(build, { isAlive: processAlive }) } : null };
+    },
     newIdea: async ({ text, platform, dryRun }) => startPlan({ idea: text, platform }, await planDeps(dryRun)),
     revisePlan: async ({ id, text, dryRun }) => revisePlan({ id, feedback: text }, await planDeps(dryRun)),
     approvePlan: ({ id, version }) => approvePlan({ id, version }, { store: deps.plans }),
@@ -69,7 +76,7 @@ export function localActions(deps: LocalActionsDeps): PanelActions {
       await project(name); // only registered projects
       // One argument: a text that starts with a dash must stay the value of --text, not look like an option.
       deps.spawnFactory(["run", "--project", name, `--text=${text}`, "--no-dashboard"]);
-      return { started: true };
+      return { started: true as const };
     },
     phaseStatus: async (name) => (await deps.phaseStore.load((await project(name)).repoPath)) ?? null,
     resolvePhase: async ({ project: name, phaseId, decision }) => {
@@ -77,9 +84,21 @@ export function localActions(deps: LocalActionsDeps): PanelActions {
       return resolvePhase(entry.repoPath, phaseId, decision, { store: deps.phaseStore, audit: deps.auditFor(entry) });
     },
     buildApp: async ({ id, name, parent, owner }) => {
+      // Claimed before the first await, so two requests at once cannot both pass the running-build check.
+      if (claimed.has(id)) throw new Error(`A build for plan ${id} is already running.`);
+      claimed.add(id);
+      try {
+        return await startBuild(id, name, parent, owner);
+      } finally {
+        claimed.delete(id);
+      }
+    },
+  };
+
+  async function startBuild(id: string, name: string, parent: string, owner: string) {
       const record = await loadPlan(deps.plans, id);
       if (record.status !== "approved") throw new Error(`Plan ${id} is not approved yet; approve it before creating the app.`);
-      if (isBuildActive(await deps.build.load(id))) throw new Error(`A build for plan ${id} is already running.`);
+      if (isBuildActive(await deps.build.load(id), { isAlive: processAlive })) throw new Error(`A build for plan ${id} is already running.`);
       validateProjectName(name);
       if (!OWNER_RULE.test(owner)) throw new Error(`Invalid GitHub owner "${owner}".`);
       if (!isAbsolute(parent)) throw new Error("The parent folder must be an absolute path.");
@@ -92,7 +111,16 @@ export function localActions(deps: LocalActionsDeps): PanelActions {
         await recordBuild(deps.build, id, { status: "failed", error: message });
         throw new Error(message);
       }
-      return { started: true };
-    },
-  };
+      return { started: true as const };
+  }
+}
+
+/** Whether a process exists; signal 0 only checks. EPERM means it exists but belongs to someone else. */
+function processAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "EPERM";
+  }
 }
