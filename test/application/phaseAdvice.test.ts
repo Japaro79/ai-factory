@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { advisePhase, resolvePhase, runPhases } from "../../src/application/phaseRunner.ts";
-import { AgentFailure, type AuditEvent, type PhaseAdvisor, type PhaseStateStore, type PlanStore } from "../../src/application/ports.ts";
+import { AgentFailure, LockTimeoutError, type AuditEvent, type PhaseAdvisor, type PhaseStateStore, type PlanStore } from "../../src/application/ports.ts";
 import { adviceProblem, type AdviceDecision, type PhaseRunState } from "../../src/domain/phases.ts";
 import { approve, type PlanRecord } from "../../src/domain/plan.ts";
 import { REVIEW_LENSES, type TaskOutcome } from "../../src/domain/types.ts";
@@ -249,10 +249,60 @@ describe("advice hardening", () => {
       },
     });
     await runPhases({ record }, { ...t.deps, store: locked });
-    expect(updates).toHaveLength(1);
+    // The run's own writes (create, claim, finish) and the advice are all locked updates.
+    expect(updates).toHaveLength(4);
     await resolvePhase("/repo/tr", "p1", "skip", { ...t.deps, store: locked });
-    expect(updates).toHaveLength(2);
+    expect(updates).toHaveLength(5);
     expect(t.store.state!.phases[0]!.status).toBe("skipped");
+  });
+});
+
+describe("advice when the lock is busy", () => {
+  /** A locked store whose update refuses with a lock timeout whenever it would save advice, `refusals` times. */
+  const busyStore = (t: ReturnType<typeof setup>, refusals: number) => {
+    let refused = 0;
+    return Object.assign(t.store, {
+      update: async (_repo: string, fn: (s: PhaseRunState | undefined) => PhaseRunState | undefined) => {
+        const next = fn(t.store.state);
+        if (next?.phases.some((p) => p.advice) && refused < refusals) {
+          refused++;
+          throw new LockTimeoutError("The phases file is locked by another process; try again.");
+        }
+        if (next) t.store.state = structuredClone(next);
+        return next ?? t.store.state;
+      },
+    });
+  };
+
+  it("retries the save of a paid advice and keeps it when the lock frees up", async () => {
+    const t = setup([opened("high")], new FakeAdvisor(async () => ({ decisions: DECISIONS })));
+    const store = busyStore(t, 2);
+    const result = await runPhases({ record }, { ...t.deps, store });
+    expect(result.state.phases[0]!.advice?.decisions).toEqual(DECISIONS);
+    expect(t.store.state!.phases[0]!.advice?.decisions).toEqual(DECISIONS);
+    expect(t.events.filter((e) => e.step === "phase:advice")).toEqual([expect.objectContaining({ outcome: "ok", costUsd: 0.12 })]);
+  });
+
+  it("still audits the cost of an advice whose save the lock kept refusing, and tells the owner who asked again", async () => {
+    const t = setup([opened("high")], new FakeAdvisor(async () => ({ decisions: DECISIONS })));
+    const store = busyStore(t, 0);
+    await runPhases({ record }, { ...t.deps, store });
+    const again = busyStore(t, 100);
+    const advisor = new FakeAdvisor(async () => ({ decisions: DECISIONS }));
+    await expect(advisePhase("/repo/tr", "p1", { store: again, audit: t.deps.audit, advisor, plans, now: () => new Date(NOW.getTime() + 1000) })).rejects.toThrow(/locked by another process/);
+    const lost = t.events.filter((e) => e.step === "phase:advice").at(-1)!;
+    expect(lost).toMatchObject({ taskId: "phase-p-tr-p1", outcome: "error", costUsd: 0.12, detail: { error: expect.stringMatching(/locked by another process/) } });
+    expect(t.store.state!.phases[0]!.advice?.decisions).toEqual(DECISIONS);
+  });
+
+  it("does not fail the run when the lock refused the advice for good: the phase waits and the cost is audited", async () => {
+    const t = setup([opened("high")], new FakeAdvisor(async () => ({ decisions: DECISIONS })));
+    const store = busyStore(t, 100);
+    const result = await runPhases({ record }, { ...t.deps, store });
+    expect(result.status).toBe("waiting-human");
+    expect(t.store.state!.phases[0]).toMatchObject({ status: "waiting-human" });
+    expect(t.store.state!.phases[0]!.advice).toBeUndefined();
+    expect(t.events.find((e) => e.step === "phase:advice")).toMatchObject({ outcome: "error", costUsd: 0.12 });
   });
 });
 

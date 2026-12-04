@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, open, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { link, mkdir, open, readFile, rename, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
-import type { PhaseStateStore } from "../application/ports.ts";
+import { LockTimeoutError, type PhaseStateStore } from "../application/ports.ts";
 import type { PhaseRunState } from "../domain/phases.ts";
 
 /** One decision of the factory's advice: 2 to 4 options and the index of the recommended one. */
@@ -46,7 +46,8 @@ const stateSchema = z.object({
 /**
  * The phase run state in the project: <repo>/.factory/phases.json, written through a temp file and a rename.
  * `update` runs a read-modify-write under <repo>/.factory/phases.json.lock, so processes that change it (a phase run,
- * the panel) never overwrite each other; a lock older than `staleLockMs` is taken over, a held one fails after `lockWaitMs`.
+ * the panel) never overwrite each other. A holder refreshes the lock's mtime while it works, so only the lock of a holder
+ * that died (untouched for `staleLockMs`) is taken over; a lock held by a live one fails after `lockWaitMs`.
  */
 export class JsonPhaseStateStore implements PhaseStateStore {
   constructor(private readonly options: { lockWaitMs?: number; staleLockMs?: number } = {}) {}
@@ -70,28 +71,47 @@ export class JsonPhaseStateStore implements PhaseStateStore {
     // Each hold writes its own token, so only its holder releases it and a takeover can tell a stale lock from a new one.
     const token = `${process.pid}-${randomUUID()}`;
     const deadline = Date.now() + (this.options.lockWaitMs ?? 10_000);
+    const staleMs = this.options.staleLockMs ?? 30_000;
     for (;;) {
-      if (await createLock(file, token)) return () => releaseLock(file, token);
+      if (await createLock(file, token)) {
+        // The heartbeat keeps a slow but live holder from looking stale; it stops before the release.
+        const beat = setInterval(() => void utimes(file, new Date(), new Date()).catch(() => undefined), Math.max(5, Math.floor(staleMs / 4)));
+        beat.unref();
+        return () => {
+          clearInterval(beat);
+          return releaseLock(file, token, staleMs);
+        };
+      }
       await this.takeOverIfStale(file);
-      if (Date.now() > deadline) throw new Error(`The phases file is locked by another process (${file}); try again.`);
+      if (Date.now() > deadline) throw new LockTimeoutError(`The phases file is locked by another process (${file}); try again.`);
       await new Promise((r) => setTimeout(r, 20));
     }
   }
 
   /**
-   * Removes a lock older than `staleLockMs` (its holder died). It is moved aside first, so only one waiter takes it over;
-   * a waiter that moved a lock someone had just taken instead (another token) puts it back for its owner.
+   * Removes a lock untouched for `staleLockMs` (its holder died). Takeovers are serialized by a guard file created with
+   * "wx", so two waiters never both remove a lock and none moves a lock a third waiter has just created. Under the guard
+   * the lock is moved aside and checked (same token as seen, still stale); a lock that fails the check is put back with
+   * `link`, which cannot replace a lock someone has created meanwhile.
    */
   private async takeOverIfStale(file: string): Promise<void> {
-    const seen = await readFile(file, "utf8").catch(() => undefined);
-    const held = await stat(file).catch(() => undefined);
-    if (seen === undefined || !held || Date.now() - held.mtimeMs <= (this.options.staleLockMs ?? 30_000)) return;
-    const moved = `${file}.${randomUUID()}.stale`;
-    if (!(await rename(file, moved).then(() => true, () => false))) return;
-    if ((await readFile(moved, "utf8").catch(() => undefined)) === seen) await rm(moved, { force: true });
-    else await rename(moved, file).catch(() => rm(moved, { force: true }));
+    const staleMs = this.options.staleLockMs ?? 30_000;
+    const staleSince = (path: string) => isStale(path, staleMs);
+    if (!(await staleSince(file))) return;
+    const guard = guardPath(file);
+    if (!(await acquireGuard(guard, staleMs))) return;
+    try {
+      const seen = await readFile(file, "utf8").catch(() => undefined);
+      if (seen === undefined || !(await staleSince(file))) return;
+      const moved = `${file}.${randomUUID()}.stale`;
+      if (!(await moveAside(file, moved))) return;
+      const fresh = (await readFile(moved, "utf8").catch(() => undefined)) !== seen || !(await staleSince(moved));
+      if (fresh) await link(moved, file).catch(() => undefined);
+      await rm(moved, { force: true });
+    } finally {
+      await rm(guard, { force: true });
+    }
   }
-
 
   async save(repoPath: string, state: PhaseRunState): Promise<void> {
     const dir = join(repoPath, ".factory");
@@ -150,9 +170,54 @@ async function createLock(file: string, token: string): Promise<boolean> {
   return true;
 }
 
-/** Removes the lock only while it still holds our token: a lock taken over by someone else is theirs. */
-async function releaseLock(file: string, token: string): Promise<void> {
-  if ((await readFile(file, "utf8").catch(() => undefined)) === token) await rm(file, { force: true });
+const guardPath = (file: string) => `${file}.takeover`;
+
+async function isStale(path: string, staleMs: number): Promise<boolean> {
+  const info = await stat(path).catch(() => undefined);
+  return info !== undefined && Date.now() - info.mtimeMs > staleMs;
+}
+
+/** Creates the takeover guard; false when another process holds it. A guard whose owner died is abandoned once it is stale. */
+async function acquireGuard(guard: string, staleMs: number): Promise<boolean> {
+  if (await createLock(guard, "takeover")) return true;
+  // The guard is held for milliseconds, so an old one belongs to a dead process and would block every takeover.
+  if (await isStale(guard, staleMs)) await rm(guard, { force: true });
+  return false;
+}
+
+/**
+ * Releases the lock only while it still holds our token, under the takeover guard. The only way the lock file can change
+ * owner while its holder believes it holds it is a stale takeover, and takeovers run only under that guard; so between
+ * the token read and the removal no takeover can run, and the file that was read is the file removed. The file is never
+ * moved. If the guard stays busy for about a second the lock is left in place: the heartbeat already stopped, so it goes
+ * stale and is taken over later. Nothing is ever deleted without the guard.
+ */
+async function releaseLock(file: string, token: string, staleMs: number): Promise<void> {
+  const guard = guardPath(file);
+  const deadline = Date.now() + 1_000;
+  while (!(await acquireGuard(guard, staleMs))) {
+    if (Date.now() > deadline) return;
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  try {
+    if ((await readFile(file, "utf8").catch(() => undefined)) === token) await rm(file, { force: true, maxRetries: 20, retryDelay: 10 });
+  } finally {
+    await rm(guard, { force: true });
+  }
+}
+
+/** Renames `from` to a unique name, retrying the busy codes Windows reports while another process touches it; false if it is gone. */
+async function moveAside(from: string, to: string): Promise<boolean> {
+  for (let attempt = 0; attempt < 20; attempt++) {
+    try {
+      await rename(from, to);
+      return true;
+    } catch (error) {
+      if (!BUSY.has((error as NodeJS.ErrnoException).code ?? "")) return false;
+      await new Promise((r) => setTimeout(r, 5 + attempt * 2));
+    }
+  }
+  return false;
 }
 
 /** Windows refuses a rename onto a file another rename is replacing (EPERM, EACCES, EBUSY); retry it briefly. */
