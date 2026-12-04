@@ -100,7 +100,7 @@ only that mechanism; when it resolves, size again. Before launching any worker, 
   read inline.
 - **Output budget:** keep your shell output to counts, `--stat`, tails or summaries; on a large task, delegate long
   suites and builds and get back short observed results, failures included.
-- **Long session:** around 500k tokens of main context, delegate the next bounded unit. Guidance only; nothing measures
+- **Long session:** around 800k tokens of main context, delegate the next bounded unit. Guidance only; nothing measures
   it, so never claim it does.
 
 ## Details
