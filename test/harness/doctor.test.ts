@@ -160,7 +160,7 @@ describe("setup doctor", () => {
     expect(await doctor()).toBe(0);
     const cli = (p: string) => join(factoryHome, p).replace(/\\/g, "/");
     expect(line("claude-mcp")).toBe(
-      `warn  claude-mcp   ai-factory-memory not registered at user scope; run: claude mcp add --scope user ai-factory-memory -- node "${cli("node_modules/tsx/dist/cli.mjs")}" "${cli("src/cli.ts")}" mcp`,
+      `warn  claude-mcp   ai-factory-memory not registered at user scope; run: claude mcp add --scope user ai-factory-memory -- node "${cli("node_modules/tsx/dist/cli.mjs")}" "--tsconfig" "${cli("tsconfig.json")}" "${cli("src/cli.ts")}" mcp`,
     );
   });
 

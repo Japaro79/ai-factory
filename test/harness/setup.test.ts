@@ -192,8 +192,8 @@ describe("setup sync", () => {
 });
 
 describe("setup registers the memory server in Claude Code", () => {
-  const MCP_ARGS = ["mcp", "add", "--scope", "user", "ai-factory-memory", "--", "node", "/opt/ai-factory/node_modules/tsx/dist/cli.mjs", "/opt/ai-factory/src/cli.ts", "mcp"];
-  const COMMAND_LINE = 'claude mcp add --scope user ai-factory-memory -- node "/opt/ai-factory/node_modules/tsx/dist/cli.mjs" "/opt/ai-factory/src/cli.ts" mcp';
+  const MCP_ARGS = ["mcp", "add", "--scope", "user", "ai-factory-memory", "--", "node", "/opt/ai-factory/node_modules/tsx/dist/cli.mjs", "--tsconfig", "/opt/ai-factory/tsconfig.json", "/opt/ai-factory/src/cli.ts", "mcp"];
+  const COMMAND_LINE = 'claude mcp add --scope user ai-factory-memory -- node "/opt/ai-factory/node_modules/tsx/dist/cli.mjs" "--tsconfig" "/opt/ai-factory/tsconfig.json" "/opt/ai-factory/src/cli.ts" mcp';
   const ORIGINAL = '{\r\n  "mcpServers": { "other": {} },\r\n  "numStartups": 3\r\n}\r\n';
   const claudeJson = () => join(home, ".claude.json");
   beforeEach(async () => {

@@ -49,12 +49,12 @@ describe("the factory command of an installed package", () => {
       const home = await checkoutHome(withDist);
       const slashed = home.split("\\").join("/");
       expect(isPackagedHome(home)).toBe(false);
-      expect(factoryCommand(home)).toEqual(["node", `${slashed}/node_modules/tsx/dist/cli.mjs`, `${slashed}/src/cli.ts`]);
+      expect(factoryCommand(home)).toEqual(["node", `${slashed}/node_modules/tsx/dist/cli.mjs`, "--tsconfig", `${slashed}/tsconfig.json`, `${slashed}/src/cli.ts`]);
     }
   });
 
   it("keeps the tsx command for a folder that does not exist", () => {
-    expect(factoryCommand("/nowhere/factory")).toEqual(["node", "/nowhere/factory/node_modules/tsx/dist/cli.mjs", "/nowhere/factory/src/cli.ts"]);
+    expect(factoryCommand("/nowhere/factory")).toEqual(["node", "/nowhere/factory/node_modules/tsx/dist/cli.mjs", "--tsconfig", "/nowhere/factory/tsconfig.json", "/nowhere/factory/src/cli.ts"]);
   });
 
   it("is what the launcher runs: node plus the compiled CLI", async () => {
@@ -71,9 +71,9 @@ describe("the factory command of an installed package", () => {
 
   it("keeps the checkout launcher byte for byte", () => {
     const sh = launcherFiles("/opt/f", "linux")[0]!.content;
-    expect(sh).toContain(`exec "$n" '/opt/f/node_modules/tsx/dist/cli.mjs' '/opt/f/src/cli.ts' "$@"`);
+    expect(sh).toContain(`exec "$n" '/opt/f/node_modules/tsx/dist/cli.mjs' '--tsconfig' '/opt/f/tsconfig.json' '/opt/f/src/cli.ts' "$@"`);
     const mjs = launcherFiles("/opt/f", "win32").find((f) => f.name === "factory-launcher.mjs")!.content;
-    expect(mjs).toContain(`spawnSync(process.execPath, ["/opt/f/node_modules/tsx/dist/cli.mjs", "/opt/f/src/cli.ts", ...process.argv.slice(2)]`);
+    expect(mjs).toContain(`spawnSync(process.execPath, ["/opt/f/node_modules/tsx/dist/cli.mjs", "--tsconfig", "/opt/f/tsconfig.json", "/opt/f/src/cli.ts", ...process.argv.slice(2)]`);
   });
 });
 
