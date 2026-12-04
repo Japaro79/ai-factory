@@ -405,7 +405,7 @@ A platform without a build command is recorded as `skipped: no build command for
 - `memory`: `enabled`, `lessonWriter` (model of the agent that writes lessons).
 - `provider` on any role's settings: which AI runs it; see [Choosing the AI per role](#choosing-the-ai-per-role).
 - `checks.commands`: what must exit 0 after every build round.
-- `specWriter`, `builder`, `reviewers.*`: model, effort and turn limit per role; `builder.allowedBash` is the shell allowlist.
+- `specWriter`, `builder`, `reviewers.*`: model, effort and turn limit per role; `builder.allowedBash` is the shell allowlist (the builder also always has a guarded `git rm <relative paths>` to delete files: plain paths of letters, digits and `. _ / @ + = -` only, no flags beyond separate `-r -f -q`, never `.git` or `.factory`).
 - `limits`: `maxRounds`, `maxCostUsd` (estimated, at API list prices).
 - `risk`: `highRiskPaths` (glob + reason), `maxLowRiskChangedLines` (lock files such as `package-lock.json` do not count toward it), `testPathPatterns`.
 
