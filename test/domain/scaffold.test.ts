@@ -1,3 +1,7 @@
+import { execFileSync, spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { addVersion, approve, type Plan, type PlanRecord } from "../../src/domain/plan.ts";
 import { scaffoldFor, validateProjectName } from "../../src/domain/scaffold.ts";
@@ -59,6 +63,24 @@ describe("scaffoldFor", () => {
     expect(byPath.has(".gitignore")).toBe(true);
     expect(JSON.parse(byPath.get(".factory/app.json")!)).toEqual({ planId: "20261201-100000-shop", planVersion: 2, platform: "pc", stack: "TypeScript + Electron" });
     expect(byPath.has(".factory/project.json")).toBe(false);
+  });
+
+  it("ignores the phase state, its lock files and temp files in every stack, but keeps .factory/project.json tracked", () => {
+    const dir = mkdtempSync(join(tmpdir(), "scaffold-ignore-"));
+    try {
+      execFileSync("git", ["init", "-q"], { cwd: dir });
+      for (const stack of ["TypeScript on Node.js", "TypeScript + Electron", "TypeScript + Expo (React Native)", "Go + Fyne"]) {
+        const content = scaffoldFor(approved(stack), "acme-shop").files.find((f) => f.path === ".gitignore")!.content;
+        writeFileSync(join(dir, ".gitignore"), content);
+        const ignored = (p: string) => spawnSync("git", ["check-ignore", "-q", p], { cwd: dir }).status === 0;
+        for (const p of [".factory/phases.json", ".factory/phases.json.lock", ".factory/phases.json.lock.takeover", ".factory/phases.json.123.0b1e7f2a-0000-4000-8000-000000000000.tmp", ".factory/runs/x.jsonl"]) {
+          expect([stack, p, ignored(p)]).toEqual([stack, p, true]);
+        }
+        expect([stack, ignored(".factory/project.json")]).toEqual([stack, false]);
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("refuses a plan that is not approved and an invalid name", () => {
