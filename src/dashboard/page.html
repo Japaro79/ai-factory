@@ -231,6 +231,8 @@
   .proj b { font-weight: 500; } .proj small { color: var(--muted); margin-left: 8px; }
   .phase { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; padding: 8px 0; border-top: 1px solid var(--hair); }
   .phase .st { font-family: var(--mono); font-size: 12px; } .phase .st.waiting-human { color: var(--warn); } .phase .st.merged { color: var(--ok); }
+  .phase .causes { flex-basis: 100%; margin: 0; padding-left: 18px; color: var(--ink); } .phase .causes li { margin: 2px 0; }
+  .phase .answered { flex-basis: 100%; color: var(--ink-2, inherit); } .phase textarea { flex-basis: 100%; }
   .panel input[type="text"] { font: inherit; color: var(--ink); background: var(--well); border: 1px solid var(--hair-2); border-radius: 12px; padding: 8px 12px; min-width: 0; flex: 1 1 180px; }
   .spin { display: inline-block; width: 11px; height: 11px; margin-right: 7px; vertical-align: -1px; border: 2px solid var(--hair-2); border-top-color: var(--amber); border-radius: 50%; animation: spin .8s linear infinite; }
   @keyframes spin { to { transform: rotate(360deg); } }
@@ -641,6 +643,15 @@ setInterval(poll, 2000);
   const recall = (key) => { try { return localStorage.getItem(key) || ""; } catch { return ""; } };
   const slug = (text) => String(text || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").split("-").slice(0, 3).join("-").slice(0, 40) || "mi-app";
   let formFor = null, buildPhases = null;
+  // Each cause that stopped a phase on its own line (a phase saved before causes were kept apart has one), and the
+  // answer the owner gave with the last retry.
+  function causes(ph) {
+    const box = document.createDocumentFragment();
+    const list = ph.reasons?.length ? ph.reasons : ph.reason ? [ph.reason] : [];
+    if (list.length) { const ul = el("ul", undefined, "causes"); for (const r of list) ul.append(el("li", r)); box.append(ul); }
+    if (ph.answer?.text) box.append(el("p", "Tu respuesta: " + ph.answer.text, "answered"));
+    return box;
+  }
   const appExists = () => !!plan?.build?.dir;
   const buildActive = () => !!plan?.build && (plan.build.running ?? ACTIVE.includes(plan.build.status));
   function drawBuild() {
@@ -663,8 +674,8 @@ setInterval(poll, 2000);
     for (const ph of buildPhases?.phases ?? []) {
       const row = el("div", undefined, "phase");
       row.append(el("b", ph.id), el("span", ph.title), el("span", ph.status, "st " + ph.status));
-      if (ph.reason) row.append(el("span", ph.reason));
       if (ph.prUrl) { const a = el("a", ph.prUrl); if (/^https?:\/\//.test(ph.prUrl)) { a.href = ph.prUrl; a.target = "_blank"; a.rel = "noopener"; } row.append(a); }
+      row.append(causes(ph));
       box.append(row);
     }
     const links = el("div", undefined, "links");
@@ -744,8 +755,10 @@ setInterval(poll, 2000);
       }
     } catch (e) { say("phases-msg", e.message, true); }
   }
+  // What the owner typed for each waiting phase, kept across the 3 s refresh; a focused answer box is never redrawn.
+  const drafts = {};
   async function loadPhases() {
-    if (!current) return;
+    if (!current || $("phases-body").contains(document.activeElement) && document.activeElement.tagName === "TEXTAREA") return;
     try {
       const { state } = await api("GET", "/api/projects/" + encodeURIComponent(current) + "/phases"), box = $("phases-body");
       $("phases-head").textContent = current + (state ? " · plan " + state.planId + " v" + state.planVersion : "");
@@ -755,13 +768,21 @@ setInterval(poll, 2000);
         const row = el("div", undefined, "phase");
         row.append(el("b", ph.id), el("span", ph.title), el("span", ph.status, "st " + ph.status));
         if (ph.risk) row.append(el("span", "riesgo " + ph.risk));
-        if (ph.reason) row.append(el("span", ph.reason));
         if (ph.prUrl) { const a = el("a", ph.prUrl); if (/^https?:\/\//.test(ph.prUrl)) { a.href = ph.prUrl; a.target = "_blank"; a.rel = "noopener"; } row.append(a); }
+        row.append(causes(ph));
         if (ph.status === "waiting-human") {
-          for (const decision of ["merged", "retry", "skip"]) {
-            const b = el("button", decision); b.type = "button";
+          const key = current + "/" + ph.id;
+          const area = el("textarea"); area.maxLength = 4000; area.value = drafts[key] || "";
+          area.placeholder = "Tu respuesta a lo de arriba (opcional): qué debe cambiar. Se envía con «Repetir con mi respuesta».";
+          area.setAttribute("aria-label", "Tu respuesta para la fase " + ph.id);
+          area.addEventListener("input", () => { drafts[key] = area.value; });
+          row.append(area);
+          for (const [decision, label] of [["merged", "Ya la he mergeado"], ["retry", "Repetir con mi respuesta"], ["skip", "Saltar la fase"]]) {
+            const b = el("button", label); b.type = "button";
             b.addEventListener("click", () => busy(b, "phases-msg", "Resolviendo…", async () => {
-              await api("POST", "/api/projects/" + encodeURIComponent(current) + "/phases/" + encodeURIComponent(ph.id) + "/resolve", { decision });
+              const answer = (drafts[key] || "").trim();
+              await api("POST", "/api/projects/" + encodeURIComponent(current) + "/phases/" + encodeURIComponent(ph.id) + "/resolve", decision === "retry" && answer ? { decision, answer } : { decision });
+              delete drafts[key];
               await loadPhases();
               // A decision that leaves phases to build starts them in the background; follow them in the plan view.
               setTimeout(refreshBuild, 4000);

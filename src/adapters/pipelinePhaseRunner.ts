@@ -8,13 +8,24 @@ type Phase = Parameters<PhaseTaskRunner["run"]>[0];
 type Wiring = (config: FactoryConfig, options: WireOptions) => Promise<Wired | { error: string }>;
 type Pipeline = (externalId: number, deps: FactoryDeps, settings: FactorySettings) => Promise<TaskOutcome>;
 
-/** The text request one phase sends through the pipeline: its title first (it names the PR), then goal and tasks. */
+/**
+ * The text request one phase sends through the pipeline: its title first (it names the PR), then goal and tasks, and,
+ * after a retry with an answer, why the previous run stopped and what the owner answered.
+ */
 export function phaseRequest(phase: Phase): string {
   return [
     `Phase ${phase.id}: ${phase.title}`,
     "",
     `Goal: ${phase.goal}`,
     ...(phase.tasks.length ? ["", "Tasks:", ...phase.tasks.map((t) => `- ${t}`)] : []),
+    ...(phase.answer
+      ? [
+          ...(phase.answer.reasons.length ? ["", "A previous run of this phase stopped for the owner because:", ...phase.answer.reasons.map((r) => `- ${r}`)] : []),
+          "",
+          "The owner's answer (follow it; where it differs from the plan, it wins):",
+          phase.answer.text,
+        ]
+      : []),
   ].join("\n");
 }
 

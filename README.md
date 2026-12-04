@@ -166,7 +166,7 @@ Once a plan is approved, the factory builds its phases one after another, each t
 ```
 factory phases run --project <name> [--plan <id>]     build the phases in order (plan id from <repo>/.factory/app.json by default)
 factory phases status --project <name> [--json]       where each phase is
-factory phases resolve --project <name> --phase <id> --decision merged|retry|skip
+factory phases resolve --project <name> --phase <id> --decision merged|retry|skip [--answer "<text>"]
 ```
 
 The merge policy lives in code (`mergeDecision` in `src/domain/phases.ts`), never in an AI. A phase is merged
@@ -177,6 +177,11 @@ a failed check, a missing reviewer, a failed merge, or the round or cost limit, 
 `merged` (you merged it yourself), `retry` (build it again) or `skip`. The merge uses
 `gh pr merge --merge --match-head-commit <sha>` with the commit the checks and reviewers saw, so a commit pushed
 after the review makes the merge fail and the phase wait for you, never merged unreviewed.
+
+The phase keeps each cause of the stop apart, and the panel's phases view lists them one per line, for example a
+question the spec writer escalated. You can answer them: `--answer "<text>"` (or the panel's answer box) goes with
+`retry` only. The next run of that phase sends the causes and your answer to the pipeline with the phase's goal and
+tasks, and where your answer differs from the plan, it wins. A retry without an answer keeps the earlier one.
 
 The state is kept in `<repo>/.factory/phases.json`. When the app was built from the panel, `phases run` also updates the plan's build record the panel shows. This feature adds no new agent tools.
 

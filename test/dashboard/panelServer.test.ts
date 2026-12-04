@@ -93,6 +93,14 @@ describe("panel server: routes", () => {
     expect(calls.at(-1)).toEqual(["resolvePhase", { project: "shop", phaseId: "p2", decision: "retry" }]);
   });
 
+  it("passes the owner's answer with a resolve, and refuses one that is not text or too long", async () => {
+    expect((await post("/api/projects/shop/phases/p2/resolve", { decision: "retry", answer: "Use the official API." })).status).toBe(200);
+    expect(calls.at(-1)).toEqual(["resolvePhase", { project: "shop", phaseId: "p2", decision: "retry", answer: "Use the official API." }]);
+    const before = calls.length;
+    for (const bad of [{ decision: "retry", answer: 1 }, { decision: "retry", answer: "x".repeat(4001) }]) expect((await post("/api/projects/shop/phases/p2/resolve", bad)).status).toBe(400);
+    expect(calls.length).toBe(before);
+  });
+
   it("starts an app build with a strict schema and the same write guards", async () => {
     const body = { name: "acme-shop", parent: "/work", owner: "acme" };
     const ok = await post("/api/plans/p1/build", body);
