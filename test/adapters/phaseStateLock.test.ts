@@ -81,6 +81,108 @@ describe("phases.json lock across processes", () => {
     expect(most).toBe(1);
   }, 60_000);
 
+  it("never takes over a live holder that runs longer than the stale time", async () => {
+    const repo = join(dir, "repo");
+    let running = 0;
+    let most = 0;
+    const hold = (id: string, ms: number) =>
+      new JsonPhaseStateStore({ lockWaitMs: 10_000, staleLockMs: 100 }).update(repo, async (s) => {
+        most = Math.max(most, ++running);
+        await new Promise((r) => setTimeout(r, ms));
+        running--;
+        return add(id)(s);
+      });
+    const results = await Promise.allSettled([hold("slow", 700), hold("b", 20), hold("c", 20)]);
+    expect(results.map((r) => r.status)).toEqual(["fulfilled", "fulfilled", "fulfilled"]);
+    expect(most).toBe(1);
+    expect((await new JsonPhaseStateStore().load(repo))?.phases.map((p) => p.id).sort()).toEqual(["b", "c", "slow"]);
+  }, 30_000);
+
+  it("keeps every update and one holder at a time while short stale times force takeovers of crashed holders", async () => {
+    const repo = join(dir, "repo");
+    await mkdir(join(repo, ".factory"), { recursive: true });
+    const lock = join(repo, ".factory", "phases.json.lock");
+    await writeFile(lock, "dead-holder", "utf8");
+    const old = new Date(Date.now() - 3_600_000);
+    await utimes(lock, old, old);
+    let running = 0;
+    let most = 0;
+    const worker = async (who: string) => {
+      const store = new JsonPhaseStateStore({ lockWaitMs: 20_000, staleLockMs: 60 });
+      for (let i = 0; i < 6; i++) {
+        await store.update(repo, async (s) => {
+          most = Math.max(most, ++running);
+          await new Promise((r) => setTimeout(r, 40));
+          running--;
+          return add(`${who}${i}`)(s);
+        });
+      }
+    };
+    await Promise.all(["a", "b", "c", "d"].map(worker));
+    expect(most).toBe(1);
+    expect((await new JsonPhaseStateStore().load(repo))?.phases).toHaveLength(24);
+  }, 60_000);
+
+  it("restores a lock that is not its own when releasing, leaving its content and age", async () => {
+    const repo = join(dir, "repo");
+    const store = new JsonPhaseStateStore({ staleLockMs: 60_000 });
+    const lock = join(repo, ".factory", "phases.json.lock");
+    await store.update(repo, async (s) => {
+      await writeFile(lock, "someone-else", "utf8");
+      return add("a")(s);
+    });
+    const { readFile, readdir } = await import("node:fs/promises");
+    expect(await readFile(lock, "utf8")).toBe("someone-else");
+    expect((await readdir(join(repo, ".factory"))).sort()).toEqual(["phases.json", "phases.json.lock"]);
+  });
+
+  it("waits for the takeover guard before releasing, so a lock replaced meanwhile is never removed", async () => {
+    const repo = join(dir, "repo");
+    const lock = join(repo, ".factory", "phases.json.lock");
+    const guard = `${lock}.takeover`;
+    const { readFile } = await import("node:fs/promises");
+    let freedAt = 0;
+    await new JsonPhaseStateStore({ staleLockMs: 60_000 }).update(repo, async (s) => {
+      // A takeover is in progress while this holder releases; it replaces the lock and then frees the guard.
+      await writeFile(guard, "takeover", "utf8");
+      setTimeout(() => void writeFile(lock, "someone-else", "utf8").then(() => rm(guard)).then(() => (freedAt = Date.now())), 150);
+      return add("a")(s);
+    });
+    expect(freedAt).toBeGreaterThan(0);
+    expect(await readFile(lock, "utf8")).toBe("someone-else");
+  });
+
+  it("leaves its lock in place when the guard stays busy, and a later update takes it over once it is stale", async () => {
+    const repo = join(dir, "repo");
+    const lock = join(repo, ".factory", "phases.json.lock");
+    const guard = `${lock}.takeover`;
+    await new JsonPhaseStateStore({ staleLockMs: 60_000 }).update(repo, async (s) => {
+      await writeFile(guard, "takeover", "utf8");
+      return add("a")(s);
+    });
+    const { stat } = await import("node:fs/promises");
+    expect((await stat(lock)).isFile()).toBe(true);
+    const old = new Date(Date.now() - 3_600_000);
+    await utimes(lock, old, old);
+    await utimes(guard, old, old);
+    await new JsonPhaseStateStore({ staleLockMs: 50, lockWaitMs: 5_000 }).update(repo, add("b"));
+    expect((await new JsonPhaseStateStore().load(repo))?.phases.map((p) => p.id)).toEqual(["a", "b"]);
+  }, 15_000);
+
+  it("leaves neither the lock nor the guard behind after an update", async () => {
+    const repo = join(dir, "repo");
+    await new JsonPhaseStateStore().update(repo, add("a"));
+    const { readdir } = await import("node:fs/promises");
+    expect(await readdir(join(repo, ".factory"))).toEqual(["phases.json"]);
+  });
+
+  it("fails with a lock timeout error when the lock stays held", async () => {
+    const repo = join(dir, "repo");
+    await mkdir(join(repo, ".factory"), { recursive: true });
+    await writeFile(join(repo, ".factory", "phases.json.lock"), "live-holder", "utf8");
+    await expect(new JsonPhaseStateStore({ lockWaitMs: 100, staleLockMs: 60_000 }).update(repo, add("a"))).rejects.toMatchObject({ name: "LockTimeoutError", message: expect.stringMatching(/locked by another process/) });
+  });
+
   it("never removes a lock it no longer owns when releasing", async () => {
     const repo = join(dir, "repo");
     const store = new JsonPhaseStateStore({ staleLockMs: 1 });

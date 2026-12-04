@@ -20,6 +20,14 @@ export class AgentFailure extends Error {
   }
 }
 
+/** The phases file stayed locked by another process for the whole wait; the update was not made. */
+export class LockTimeoutError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "LockTimeoutError";
+  }
+}
+
 export interface TaskSource {
   get(externalId: number): Promise<Task>;
   /** Open tasks that are ready for the factory and not yet picked up. */

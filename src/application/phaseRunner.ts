@@ -13,7 +13,7 @@ import {
 } from "../domain/phases.ts";
 import { findVersion, type PlanRecord } from "../domain/plan.ts";
 import type { TaskOutcome } from "../domain/types.ts";
-import { AgentFailure, type AuditEvent, type AuditLog, type Merger, type PhaseAdvisor, type PhaseStateStore, type PhaseTaskRunner, type PlanStore } from "./ports.ts";
+import { AgentFailure, LockTimeoutError, type AuditEvent, type AuditLog, type Merger, type PhaseAdvisor, type PhaseStateStore, type PhaseTaskRunner, type PlanStore } from "./ports.ts";
 
 export interface PhaseRunnerDeps {
   tasks: PhaseTaskRunner;
@@ -54,21 +54,37 @@ export async function runPhases(input: { record: PlanRecord }, deps: PhaseRunner
   if (state && (state.planId !== record.id || state.planVersion !== record.approvedVersion)) {
     throw new Error(`The phases in ${repoPath} belong to plan ${state.planId} v${state.planVersion}, not ${record.id} v${record.approvedVersion}.`);
   }
-  state ??= initialState(record, record.approvedVersion, now());
-  if (!saved) await store.save(repoPath, state);
+  // Every change below is a locked read-modify-write on the CURRENT stored state that patches only its own phase, so
+  // a decision the owner saves from the panel during the run is never overwritten by the run's next save.
+  const initial = state ?? initialState(record, record.approvedVersion, now());
+  if (!saved) state = (await change(store, repoPath, (current) => current ?? initial))!;
+  state ??= initial;
   // A phase left running means a run died halfway: its PR may exist, so a human decides instead of a blind rerun.
-  for (const p of state.phases.filter((x) => x.status === "running")) {
-    const reason = "interrupted: a previous run did not finish this phase";
-    state = updatePhase(state, p.id, { status: "waiting-human", reason, reasons: [reason] }, now());
-    await store.save(repoPath, state);
+  if (state.phases.some((x) => x.status === "running")) {
+    state = (await change(store, repoPath, (current) => {
+      const reason = "interrupted: a previous run did not finish this phase";
+      const base = current ?? state!;
+      return base.phases.filter((x) => x.status === "running").reduce((s, p) => updatePhase(s, p.id, { status: "waiting-human", reason, reasons: [reason] }, now()), base);
+    }))!;
   }
 
   for (let phase = nextPhase(state); phase; phase = nextPhase(state)) {
     const spec = plan.phases.find((p) => p.id === phase!.id)!;
-    // The owner's answer to the last stop goes with the phase, so the next spec and build follow it.
-    const answer = phase.answer ? { answer: { text: phase.answer.text, reasons: phase.answer.reasons } } : {};
-    state = updatePhase(state, phase.id, { status: "running", reason: undefined, reasons: undefined, advice: undefined, adviceError: undefined }, now());
-    await store.save(repoPath, state);
+    // Claim the phase only if it is still pending in the stored state; otherwise the owner or another run moved it, and
+    // the next phase is picked from what is stored now.
+    let answer = {};
+    let claimed = false;
+    state = (await change(store, repoPath, (current) => {
+      // A stored state that vanished (the file was removed) falls back to the run's own, which recreates it.
+      const base = current ?? state!;
+      const stored = base.phases.find((p) => p.id === phase!.id);
+      if (stored?.status !== "pending") return undefined;
+      claimed = true;
+      // The owner's answer to the last stop goes with the phase, so the next spec and build follow it.
+      if (stored.answer) answer = { answer: { text: stored.answer.text, reasons: stored.answer.reasons } };
+      return updatePhase(base, phase!.id, { status: "running", reason: undefined, reasons: undefined, advice: undefined, adviceError: undefined }, now());
+    })) ?? state;
+    if (!claimed) continue;
 
     let outcome: TaskOutcome;
     try {
@@ -93,8 +109,21 @@ export async function runPhases(input: { record: PlanRecord }, deps: PhaseRunner
         reasons = [reason];
       }
     }
-    state = updatePhase(state, phase.id, reason === undefined ? { ...facts, status: "merged" } : { ...facts, status: "waiting-human", reason, reasons }, now());
-    await store.save(repoPath, state);
+    // While the phase was built the owner may have decided it (it is no longer running): their decision wins, so the run
+    // does not overwrite it, only audits what it spent, and reports itself superseded.
+    let decided = false;
+    state = (await change(store, repoPath, (current) => {
+      const base = current ?? state!;
+      if (base.phases.find((p) => p.id === phase!.id)?.status !== "running") {
+        decided = true;
+        return undefined;
+      }
+      return updatePhase(base, phase!.id, reason === undefined ? { ...facts, status: "merged" } : { ...facts, status: "waiting-human", reason, reasons }, now());
+    })) ?? state;
+    if (decided) {
+      await audit.record({ taskId: auditId(state, phase.id), step: "phase:dropped", outcome: "info", costUsd: outcome.costUsd, detail: { ...facts, dropped: "the phase was decided while it was built" } });
+      return { status: runStatus(state), state, superseded: phase.id };
+    }
     await audit.record({
       taskId: auditId(state, phase.id),
       step: reason === undefined ? "phase:merged" : "phase:waiting-human",
@@ -199,17 +228,34 @@ async function advise(
   // The call takes a while and the owner may decide meanwhile: the advice applies only to the phase as it was asked
   // about, checked and saved in one locked update so a decision cannot land in between.
   let dropped = false;
-  const after = await change(deps.store, deps.repoPath, (current) => {
-    const now = current?.phases.find((p) => p.id === phaseId);
-    if (!current || now?.status !== "waiting-human" || now.updatedAt !== phase.updatedAt) {
-      dropped = true;
-      return undefined;
+  let after: PhaseRunState | undefined;
+  // A lock that stays busy must not lose a paid advice: the save is retried a few times, and if the lock still refuses,
+  // the cost is audited before the error goes on.
+  for (let attempt = 1; ; attempt++) {
+    dropped = false;
+    try {
+      after = await change(deps.store, deps.repoPath, (current) => {
+        const now = current?.phases.find((p) => p.id === phaseId);
+        if (!current || now?.status !== "waiting-human" || now.updatedAt !== phase.updatedAt) {
+          dropped = true;
+          return undefined;
+        }
+        return updatePhase(current, phaseId, patch, at);
+      });
+      break;
+    } catch (error) {
+      if (!(error instanceof LockTimeoutError)) throw error;
+      if (attempt < SAVE_ATTEMPTS) continue;
+      await log({ outcome: "error", costUsd: event.costUsd, detail: { error: errorText(error), lost: "the advice could not be saved" } });
+      throw error;
     }
-    return updatePhase(current, phaseId, patch, at);
-  });
+  }
   await log(dropped ? { outcome: "info", costUsd: event.costUsd, detail: { dropped: "the phase changed while the advice was prepared" } } : event);
   return { state: after ?? state, dropped };
 }
+
+/** How many times the save of a paid advice is tried while the lock stays busy. */
+const SAVE_ATTEMPTS = 3;
 
 /** A read-modify-write of the phase state: locked when the store offers `update`, load then save otherwise. */
 async function change(

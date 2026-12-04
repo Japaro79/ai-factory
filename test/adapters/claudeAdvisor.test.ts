@@ -1,5 +1,6 @@
 import { readdir } from "node:fs/promises";
 import { describe, expect, it } from "vitest";
+import { AgentFailure } from "../../src/application/ports.ts";
 import { ADVICE_BUDGET_USD, ADVICE_SETTINGS, ADVICE_TIMEOUT_MS, ClaudeAdvisor, adviceOutputSchema } from "../../src/adapters/claudeAdvisor.ts";
 import { advisorPrompt } from "../../src/adapters/prompts.ts";
 
@@ -52,6 +53,15 @@ describe("ClaudeAdvisor", () => {
     );
     await expect(advisor.advise(input)).rejects.toThrow(/timed out after/);
     expect(aborted).toBe(true);
+  });
+
+  it("charges a timed-out call the cost its error carries, or the call's cap when the aborted session reported none", async () => {
+    const abortWith = (error: () => Error) => (opts: { abortController?: AbortController }) =>
+      new Promise<never>((_resolve, reject) => opts.abortController?.signal.addEventListener("abort", () => reject(error())));
+    const plain = new ClaudeAdvisor(ADVICE_SETTINGS, abortWith(() => new Error("aborted by the SDK")), 20);
+    await expect(plain.advise(input)).rejects.toMatchObject({ name: "AgentFailure", costUsd: ADVICE_BUDGET_USD, message: expect.stringMatching(/timed out after/) });
+    const known = new ClaudeAdvisor(ADVICE_SETTINGS, abortWith(() => new AgentFailure("agent ended with error_during_execution", 0.3)), 20);
+    await expect(known.advise(input)).rejects.toMatchObject({ name: "AgentFailure", costUsd: 0.3 });
   });
 
   it("gives the real call a timeout of a few minutes at most", () => {

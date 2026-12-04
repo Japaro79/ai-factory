@@ -36,7 +36,11 @@ export class ClaudeAdvisor implements PhaseAdvisor {
     try {
       return await this.run({ prompt: advisorPrompt(input), systemAppend: SYSTEM_ADVISOR, cwd, settings: this.settings, allowedTools: [], readRoots: [], schema: adviceOutputSchema, abortController });
     } catch (error) {
-      if (abortController.signal.aborted) throw new AgentFailure(`the advice call timed out after ${Math.round(this.timeoutMs / 1000)} s`, error instanceof AgentFailure ? error.costUsd : 0);
+      if (abortController.signal.aborted) {
+        // An aborted session never reports its cost; unless the error carries one, the spend is bounded by the call's cap.
+        const known = error instanceof AgentFailure && error.costUsd > 0 ? error.costUsd : (this.settings.maxBudgetUsd ?? 0);
+        throw new AgentFailure(`the advice call timed out after ${Math.round(this.timeoutMs / 1000)} s`, known);
+      }
       throw error;
     } finally {
       clearTimeout(timer);

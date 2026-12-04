@@ -41,7 +41,7 @@ function render(state: PhaseRunState): string {
 function summary(result: PhaseRunResult): CommandResult {
   const text = render(result.state);
   if (result.superseded) {
-    return { code: 0, output: `${text}\n\nPhase ${result.superseded} was decided while its advice was prepared; the run that follows that decision reports from here.`, stderr: false };
+    return { code: 0, output: `${text}\n\nPhase ${result.superseded} was decided while its advice was prepared or while it was built; the run that follows that decision reports from here.`, stderr: false };
   }
   if (result.status === "done") return { code: 0, output: `${text}\n\nAll phases are done.`, stderr: false };
   if (result.status === "pending") return { code: 0, output: `${text}\n\nContinue with: factory phases run --project <name>`, stderr: false };
