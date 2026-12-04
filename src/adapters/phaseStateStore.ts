@@ -30,6 +30,7 @@ const stateSchema = z.object({
       title: z.string(),
       status: z.enum(["pending", "running", "merged", "waiting-human", "skipped"]),
       prUrl: z.string().optional(),
+      supersededPrUrl: z.string().optional(),
       reason: z.string().optional(),
       reasons: z.array(z.string()).optional(),
       answer: z.object({ text: z.string().min(1), reasons: z.array(z.string()), at: z.string() }).optional(),

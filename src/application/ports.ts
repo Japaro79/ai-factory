@@ -137,6 +137,8 @@ export interface PlanStore {
 export interface Merger {
   /** Merges only if the PR head is still `headSha`, the commit that was reviewed; a later push makes it fail. */
   merge(prUrl: string, headSha: string): Promise<void>;
+  /** Closes a pull request with a comment, leaving its branch alone. Optional: a merger without it closes nothing. */
+  close?(prUrl: string, comment: string): Promise<void>;
 }
 
 /** Persists where the phase run is, per project repo. */

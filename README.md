@@ -182,7 +182,9 @@ a failed check, a missing reviewer, a failed merge, or the round or cost limit, 
 `waiting-human` with the reason and the PR, and waits for you. Nothing after that phase runs until you decide:
 `merged` (you merged it yourself), `retry` (build it again) or `skip`. The merge uses
 `gh pr merge --merge --match-head-commit <sha>` with the commit the checks and reviewers saw, so a commit pushed
-after the review makes the merge fail and the phase wait for you, never merged unreviewed.
+after the review makes the merge fail and the phase wait for you, never merged unreviewed. When a retried phase opens
+its new pull request, the factory closes the previous attempt's one with the comment `Superseded by <url>.`
+(`gh pr close`, branch kept; best effort, a failure is audited as `phase:superseded` and never fails the phase).
 
 The phase keeps each cause of the stop apart, and the panel's phases view lists them one per line, for example a
 question the spec writer escalated. You can answer them: `--answer "<text>"` (or the panel's answer box) goes with

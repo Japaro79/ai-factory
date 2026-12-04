@@ -38,6 +38,15 @@ describe("JsonPhaseStateStore", () => {
     expect(await store.load(repo)).toEqual(answered);
   });
 
+  it("keeps the pull request a retry replaced, and loads a file that has no such field", async () => {
+    const store = new JsonPhaseStateStore();
+    const retried: PhaseRunState = { ...state, phases: [{ ...state.phases[0]!, status: "pending", prUrl: undefined, supersededPrUrl: "https://github.com/acme/shop/pull/1" }] };
+    await store.save(repo, retried);
+    expect((await store.load(repo))!.phases[0]!.supersededPrUrl).toBe("https://github.com/acme/shop/pull/1");
+    await store.save(repo, state);
+    expect((await store.load(repo))!.phases[0]!.supersededPrUrl).toBeUndefined();
+  });
+
   it("keeps a waiting phase's advice and an advice error, and still loads a file written before advice existed", async () => {
     const store = new JsonPhaseStateStore();
     const options = [

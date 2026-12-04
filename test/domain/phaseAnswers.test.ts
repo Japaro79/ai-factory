@@ -56,6 +56,7 @@ describe("resolveDecision with the owner's answer", () => {
       id: "p1",
       title: "One",
       status: "pending",
+      supersededPrUrl: "https://github.com/acme/shop/pull/1",
       updatedAt: LATER,
       answer: { text: "Do not use that service; use the official API with my key.", reasons: ["high risk: touches auth", "high risk: escalated: sends text to an external service"], at: LATER },
     });
