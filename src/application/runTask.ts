@@ -49,15 +49,32 @@ const RECALL_LIMIT = 5;
 
 class TaskFailure extends Error {}
 
-/** Tracks spend across agent calls and aborts the task once the budget is exceeded. */
+/** `TaskOutcome` plus the flag set when the cost limit was passed on a run that still delivered its pull request. */
+export type RunOutcome = TaskOutcome & { costLimitPassed?: true };
+
+/**
+ * Tracks spend across agent calls. Charging never throws: the caller checks `exceeded` before it starts the next paid
+ * step, so a step that crosses the limit still keeps its result.
+ */
 class Budget {
   spent = 0;
   constructor(private readonly limit: number) {}
   charge(costUsd: number) {
     this.spent += costUsd;
-    if (this.spent > this.limit) {
-      throw new TaskFailure(`cost budget exceeded: $${this.spent.toFixed(2)} > $${this.limit.toFixed(2)}`);
-    }
+  }
+  get exceeded(): boolean {
+    return this.spent > this.limit;
+  }
+  /** "$15.34 > $15.00" */
+  amounts(): string {
+    return `$${this.spent.toFixed(2)} > $${this.limit.toFixed(2)}`;
+  }
+  message(): string {
+    return `cost budget exceeded: ${this.amounts()}`;
+  }
+  /** One line for the pull request body. */
+  note(): string {
+    return `Cost limit passed: $${this.spent.toFixed(2)} spent, limit $${this.limit.toFixed(2)}.`;
   }
 }
 
@@ -65,7 +82,7 @@ class Budget {
  * One factory run: issue -> spec -> (build -> checks -> 4 reviews -> approval) x N -> risk gate -> PR.
  * Every step is audited; v0 never merges, it always hands the PR to a human.
  */
-export async function runTask(externalId: number, deps: FactoryDeps, settings: FactorySettings): Promise<TaskOutcome> {
+export async function runTask(externalId: number, deps: FactoryDeps, settings: FactorySettings): Promise<RunOutcome> {
   const { source, workspaces, checks, specWriter, builder, reviewers, publisher, audit } = deps;
   const budget = new Budget(settings.maxCostUsd);
   let task: Task | undefined;
@@ -95,6 +112,8 @@ export async function runTask(externalId: number, deps: FactoryDeps, settings: F
 
     const lessons = await recallLessons(task, deps, settings);
     const spec = await agentStep("spec", () => specWriter.write(task!, ws, lessons));
+    // Nothing is built yet, so there is nothing to deliver.
+    if (budget.exceeded) throw new TaskFailure(budget.message());
     await workspaces.writeFile(ws, settings.specPath(task), renderSpec(task, spec));
     await workspaces.commitAll(ws, task.externalId > 0 ? `docs(spec): add factory spec for issue #${task.externalId}` : "docs(spec): add factory spec for local task");
 
@@ -120,9 +139,19 @@ export async function runTask(externalId: number, deps: FactoryDeps, settings: F
       const check = await checks.run(ws);
       await audit.record({ taskId: task.id, step: "checks", outcome: check.passed ? "ok" : "error", detail: tail(check.output) });
 
+      checksPassed = check.passed;
+      if (budget.exceeded) {
+        // The build crossed the limit: no paid review may start, so a human gets the unreviewed work.
+        verdicts = [];
+        missingLenses = reviewers.map((r) => r.lens);
+        decision = { approved: false, feedback: [`The cost limit was passed before the reviews ran (${budget.amounts()}).`] };
+        await audit.record({ taskId: task.id, step: "approval", outcome: "info", detail: decision });
+        failures.push(...decision.feedback);
+        break;
+      }
+
       const review = await runReviews(task, spec, patch, ws, reviewers, audit, budget);
       verdicts = review.verdicts;
-      checksPassed = check.passed;
       missingLenses = review.missing;
 
       decision = decide({ testsPassed: check.passed, testOutput: tail(check.output), verdicts, missingLenses: review.missing });
@@ -130,7 +159,12 @@ export async function runTask(externalId: number, deps: FactoryDeps, settings: F
       if (decision.approved) break;
       feedback = decision.feedback;
       failures.push(...decision.feedback);
+      // The next build is paid work: stop here and hand the unresolved feedback to a human.
+      if (budget.exceeded) break;
     }
+
+    const costLimitPassed = budget.exceeded;
+    if (costLimitPassed) await audit.record({ taskId: task.id, step: "budget", outcome: "info", detail: budget.message() });
 
     const { summary } = await workspaces.diff(ws);
     const escalating = spec.riskNotes.filter((n) => n.escalate).map((n) => n.text);
@@ -144,7 +178,7 @@ export async function runTask(externalId: number, deps: FactoryDeps, settings: F
     const labels = ["factory", `factory:risk-${risk.level}`, ...(decision.approved ? [] : ["factory:needs-human"])];
     const prUrl = await publisher.open(ws, {
       title: `${task.title}${issueRef(task)}`,
-      body: renderPullRequest({ task, spec, report: report!, verdicts, decision, risk, rounds, costUsd: budget.spent }),
+      body: renderPullRequest({ task, spec, report: report!, verdicts, decision, risk, rounds, costUsd: budget.spent, costLimitNote: costLimitPassed ? budget.note() : undefined }),
       labels,
       draft: !decision.approved,
     });
@@ -155,9 +189,22 @@ export async function runTask(externalId: number, deps: FactoryDeps, settings: F
     await source.comment(task, `AI Factory opened ${prUrl} (risk: ${risk.level}, ${verdictText}).`);
 
     // Only costly runs teach something: a first-round approval has nothing worth remembering.
-    if (failures.length > 0) budget.spent += await learnLessons(task, spec, failures, deps, settings);
+    // Lesson writing is paid work, so it never starts once the cost limit was passed.
+    if (failures.length > 0 && !budget.exceeded) budget.spent += await learnLessons(task, spec, failures, deps, settings);
 
-    return { status: "pr-opened", prUrl, headSha, approved: decision.approved, risk, rounds, costUsd: budget.spent, checksPassed, verdicts, missingLenses };
+    return {
+      status: "pr-opened",
+      prUrl,
+      headSha,
+      approved: decision.approved,
+      risk,
+      rounds,
+      costUsd: budget.spent,
+      checksPassed,
+      verdicts,
+      missingLenses,
+      ...(costLimitPassed ? { costLimitPassed: true as const } : {}),
+    };
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
     if (task) {
@@ -290,6 +337,8 @@ function renderPullRequest(p: {
   risk: RiskAssessment;
   rounds: number;
   costUsd: number;
+  /** Set when the cost limit was passed; rendered as one extra line. */
+  costLimitNote?: string;
 }): string {
   const lines = [
     p.task.externalId > 0
@@ -325,6 +374,7 @@ function renderPullRequest(p: {
     p.spec.markdown,
     "",
     `---\nEstimated agent cost: $${p.costUsd.toFixed(2)}`,
+    ...(p.costLimitNote ? ["", p.costLimitNote] : []),
   );
   return lines.join("\n");
 }

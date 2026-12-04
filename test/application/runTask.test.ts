@@ -225,12 +225,86 @@ describe("runTask", () => {
     expect(d.audit.events.find((e) => e.step === "review:ux")).toMatchObject({ outcome: "error" });
   });
 
-  it("fails without opening a PR when the cost budget is exceeded", async () => {
-    const d = deps({ builder: new RecordingBuilder(20) });
+  it("fails without opening a PR when the spec alone crosses the cost limit", async () => {
+    const builder = new RecordingBuilder();
+    const d = deps({ specWriter: new FakeSpecWriter(16), builder });
     const outcome = await runTask(7, d, settings);
-    expect(outcome).toEqual({ status: "failed", reason: "cost budget exceeded: $21.00 > $15.00", costUsd: 21 });
+    expect(outcome).toEqual({ status: "failed", reason: "cost budget exceeded: $16.00 > $15.00", costUsd: 16 });
+    expect(builder.feedbackPerRound).toHaveLength(0);
     expect(d.publisher.opened).toHaveLength(0);
     expect(d.source.statuses).toEqual(["in-progress", "failed"]);
+    expect(d.audit.events.map((e) => e.step)).not.toContain("budget");
+  });
+
+  it("finishes the unpaid steps when the approving review round crosses the cost limit", async () => {
+    const lessonWriter = new FakeLessonWriter([known]);
+    const d = deps({ builder: new RecordingBuilder(13.34), memory: new FakeMemory(), lessonWriter });
+    const outcome = await runTask(7, d, settings);
+
+    expect(outcome).toMatchObject({ status: "pr-opened", approved: true, rounds: 1, costUsd: 15.34, costLimitPassed: true });
+    expect(d.workspaces.pushed).toBe(true);
+    expect(d.publisher.opened).toHaveLength(1);
+    expect(d.publisher.opened[0]).toMatchObject({ draft: false, labels: ["factory", "factory:risk-low"] });
+    expect(d.publisher.opened[0]!.body).toContain("Cost limit passed: $15.34 spent, limit $15.00.");
+    expect(d.audit.events.filter((e) => e.step === "budget")).toEqual([
+      { taskId: "issue-7", step: "budget", outcome: "info", detail: "cost budget exceeded: $15.34 > $15.00" },
+    ]);
+    expect(d.source.statuses).toEqual(["in-progress", "pr-opened"]);
+    expect(lessonWriter.inputs).toHaveLength(0);
+  });
+
+  it("opens the needs-human draft PR when a rejected round crosses the cost limit, without another build or lessons", async () => {
+    const code = new ScriptedReviewer("code", [{ lens: "code", summary: "x", findings: [{ severity: "major", file: "", message: "duplicated" }] }]);
+    const builder = new RecordingBuilder(13.34);
+    const lessonWriter = new FakeLessonWriter([known]);
+    const d = deps({ builder, reviewers: [passing("security"), passing("ux"), passing("ui"), code], memory: new FakeMemory(), lessonWriter });
+    const outcome = await runTask(7, d, settings);
+
+    expect(outcome).toMatchObject({ status: "pr-opened", approved: false, rounds: 1, costUsd: 15.34, costLimitPassed: true });
+    expect(builder.feedbackPerRound).toHaveLength(1);
+    expect(d.publisher.opened[0]).toMatchObject({ draft: true });
+    expect(d.publisher.opened[0]!.labels).toContain("factory:needs-human");
+    expect(d.publisher.opened[0]!.body).toContain("[code] major: duplicated");
+    expect(d.publisher.opened[0]!.body).toContain("Cost limit passed: $15.34 spent, limit $15.00.");
+    expect(d.audit.events.filter((e) => e.step === "budget")).toHaveLength(1);
+    expect(lessonWriter.inputs).toHaveLength(0);
+  });
+
+  it("opens the needs-human draft PR without running reviews when a build crosses the cost limit", async () => {
+    const reviewers = [passing("security"), passing("ux"), passing("ui"), passing("code")];
+    const checks = new ScriptedChecks([{ passed: true, output: "ok" }]);
+    const d = deps({ builder: new RecordingBuilder(20), reviewers, checks });
+    const outcome = await runTask(7, d, settings);
+
+    expect(outcome).toMatchObject({ status: "pr-opened", approved: false, rounds: 1, costUsd: 21, costLimitPassed: true, checksPassed: true, verdicts: [] });
+    expect(reviewers.map((r) => r.calls)).toEqual([0, 0, 0, 0]);
+    expect(d.publisher.opened[0]).toMatchObject({ draft: true });
+    expect(d.publisher.opened[0]!.labels).toContain("factory:needs-human");
+    expect(d.publisher.opened[0]!.body).toContain("The cost limit was passed before the reviews ran ($21.00 > $15.00).");
+    expect(d.publisher.opened[0]!.body).toContain("Cost limit passed: $21.00 spent, limit $15.00.");
+    expect(d.audit.events.filter((e) => e.step === "budget")).toHaveLength(1);
+    expect(d.audit.events.map((e) => e.step)).not.toContain("review:security");
+    expect(d.source.statuses).toEqual(["in-progress", "pr-opened"]);
+  });
+
+  it("keeps failing the run with the agent's own error when a failed call crosses the cost limit", async () => {
+    const builder = {
+      async build(): Promise<never> {
+        throw new AgentFailure("agent returned invalid output", 20);
+      },
+    };
+    const d = deps({ builder });
+    const outcome = await runTask(7, d, settings);
+    expect(outcome).toEqual({ status: "failed", reason: "agent returned invalid output", costUsd: 21 });
+    expect(d.publisher.opened).toHaveLength(0);
+  });
+
+  it("leaves a run under the cost limit unchanged: no flag, no budget audit record, no limit line", async () => {
+    const d = deps();
+    const outcome = await runTask(7, d, settings);
+    expect(outcome).not.toHaveProperty("costLimitPassed");
+    expect(d.audit.events.map((e) => e.step)).not.toContain("budget");
+    expect(d.publisher.opened[0]!.body).not.toContain("Cost limit passed");
   });
 
   it("omits the issue reference for local tasks (externalId 0)", async () => {
