@@ -90,7 +90,7 @@ factory check-config --project <name>                         print the resolved
 factory deliver --project <name> [--json]                     tests, smoke, README, then (only when green) the installable builds
 factory dashboard [--port 4747]                               live runs plus the panel: ideas, plans, projects, phases (see "Dashboard and panel")
 factory plan new|revise|approve|show|list                      plan an app in text until you approve it (see "Plan an app")
-factory create <plan id> --name <name> --parent <dir> --owner <o> [--dry-run]   create the app from an approved plan (see "Create the app from an approved plan")
+factory create <plan id> --name <name> --parent <dir> --owner <o> [--run-phases] [--dry-run]   create the app from an approved plan, and with --run-phases build its phases (see "Create the app from an approved plan")
 factory mcp                                                   serve the lessons and the session memory over MCP (stdio)
 factory memory export [--project <p>] [--file <f>]            notes and lessons as JSON lines, to stdout or a new file
 factory memory import --file <f>                              add an export's notes and lessons, skipping those already stored
@@ -123,7 +123,7 @@ call, so you can try the whole flow for free.
 ## Create the app from an approved plan
 
 ```
-factory create <plan id> --name <name> --parent <dir> --owner <github owner> [--dry-run] [--json]
+factory create <plan id> --name <name> --parent <dir> --owner <github owner> [--run-phases] [--dry-run] [--json]
 ```
 
 Only an approved plan can be built. `--parent` is required (the factory never guesses where your projects live) and
@@ -145,6 +145,21 @@ no AI call, it:
 If the repository step fails, the local project stays and the error says so. Tests never reach GitHub: they run in
 temporary folders with a stub `gh`.
 
+**`--run-phases`** goes on to build the phases of the new project in the same process, exactly like
+`factory phases run --project <name>` (see "Build the phases"), once the project is created and registered. It is
+refused, writing nothing, together with `--dry-run` (a dry run has no repository to open pull requests on). A stack
+without a template is not registered, so after creating it the command fails with a clear message instead. The
+progress is recorded in `~/.ai-factory/plans/<plan id>/build.json`: `status` (`starting`, `creating`,
+`building-phases`, `done`, `failed` or `waiting-human`), `project`, `dir`, `repoUrl`, `error`, `startedAt` and
+`updatedAt`. It exits 1 when a phase waits for a human or anything fails.
+
+The dashboard uses it: once a plan is approved, its view shows a "Crear la app" form (name, parent folder and GitHub
+owner; the last parent and owner are remembered in the browser) and a "Crear y construir" button. It calls
+`POST /api/plans/<id>/build`, which refuses a plan that is not approved or one already building, and starts
+`factory create ... --run-phases` in the background. The plan view then shows the current step, the folder and
+repository, each phase with its status and PR, and any error, and links to the live runs. While any panel action runs
+(plan, revise, approve, build) its message shows a spinner and the elapsed seconds.
+
 ## Build the phases
 
 Once a plan is approved, the factory builds its phases one after another, each through the same pipeline as `run`
@@ -153,7 +168,7 @@ Once a plan is approved, the factory builds its phases one after another, each t
 ```
 factory phases run --project <name> [--plan <id>]     build the phases in order (plan id from <repo>/.factory/app.json by default)
 factory phases status --project <name> [--json]       where each phase is
-factory phases resolve --project <name> --phase <id> --decision merged|retry|skip
+factory phases resolve --project <name> --phase <id> --decision merged|retry|skip [--answer "<text>"]
 ```
 
 The merge policy lives in code (`mergeDecision` in `src/domain/phases.ts`), never in an AI. A phase is merged
@@ -165,7 +180,29 @@ a failed check, a missing reviewer, a failed merge, or the round or cost limit, 
 `gh pr merge --merge --match-head-commit <sha>` with the commit the checks and reviewers saw, so a commit pushed
 after the review makes the merge fail and the phase wait for you, never merged unreviewed.
 
-The state is kept in `<repo>/.factory/phases.json`. This feature adds no new agent tools.
+The phase keeps each cause of the stop apart, and the panel's phases view lists them one per line, for example a
+question the spec writer escalated. You can answer them: `--answer "<text>"` (or the panel's answer box) goes with
+`retry` only. The next run of that phase sends the causes and your answer to the pipeline with the phase's goal and
+tasks, and where your answer differs from the plan, it wins. A retry without an answer keeps the earlier one.
+
+When a phase stops, the factory also advises you, so you do not need to work out the answer elsewhere. One AI call with
+no tools (Claude Sonnet, capped at $0.50) reads the causes, the phase and the app idea, and returns the decisions you
+must make: for each, 2 to 4 options with their tradeoffs and a one-line reason, and the one it recommends. It writes in
+the language of the idea. The advice is saved with the phase (`advice` in `phases.json`, shown by
+`phases status --json`) and its cost goes to the audit log as `phase:advice`. The advice only informs: you still
+decide, and the merge policy stays in code. If the call fails or goes over its cap, the phase still waits for you with
+its plain causes and the error is kept as `adviceError`. Any decision, and the next run of the phase, drops the old
+advice.
+
+In the panel's phases view, a waiting phase shows the advice under its causes: each decision with its options as
+choices, the recommended one marked "(recomendada)". Choosing options fills the answer box, one line per decision, and
+you can edit it or write your own before "Repetir con mi respuesta". "Pedir consejo otra vez" asks for new advice with
+what the box holds (`POST /api/projects/<name>/phases/<id>/advice`, optional `draft` up to 4000 characters). A decision
+you take while the advice is being prepared wins: the late advice is dropped, a re-ask says the phase changed so you
+can ask again, and a `phases run` whose stopped phase you decided meanwhile exits 0 and leaves the plan's build record
+to the run that your decision started.
+
+The state is kept in `<repo>/.factory/phases.json`. When the app was built from the panel, `phases run` also updates the plan's build record the panel shows. This feature adds no new agent tools.
 
 ## Dashboard and panel
 
@@ -175,7 +212,7 @@ registered project (`/api/runs`, unchanged). The same page is also a panel, so y
 - **New idea**: type the app, pick `pc`, `mobile` or `both`, optionally tick dry-run (offline template, no AI call), and read the plan.
 - **Plan conversation**: revise the plan with text, browse every earlier version, and press **Approve** when it is right.
 - **Projects**: list the registered projects and send a text change request to any of them. It starts `factory run --project <name> --text "<request>"` in the background; follow it in the runs view.
-- **Phases**: see the phases of a project and resolve a phase that stopped in `waiting-human` as `merged`, `retry` or `skip`.
+- **Phases**: see the phases of a project and resolve a phase that stopped in `waiting-human` as `merged`, `retry` or `skip`. A decision that leaves phases to build starts `factory phases run --project <name>` in the background, and the plan view follows it.
 
 The panel only ever listens on `127.0.0.1`. Every request must carry a `Host` of `127.0.0.1:<port>` or `localhost:<port>`. Writes
 must be `POST` with `Content-Type: application/json`, an `Origin` of the same host and port, and the `x-factory-token`

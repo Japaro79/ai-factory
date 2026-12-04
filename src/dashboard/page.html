@@ -231,6 +231,20 @@
   .proj b { font-weight: 500; } .proj small { color: var(--muted); margin-left: 8px; }
   .phase { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; padding: 8px 0; border-top: 1px solid var(--hair); }
   .phase .st { font-family: var(--mono); font-size: 12px; } .phase .st.waiting-human { color: var(--warn); } .phase .st.merged { color: var(--ok); }
+  .phase .causes { flex-basis: 100%; margin: 0; padding-left: 18px; color: var(--ink); } .phase .causes li { margin: 2px 0; }
+  .phase .answered { flex-basis: 100%; color: var(--ink-2, inherit); } .phase textarea { flex-basis: 100%; }
+  .phase .advice { flex-basis: 100%; } .phase .advice h4 { margin: 4px 0; } .phase .advice fieldset { border: 1px solid var(--hair); margin: 6px 0; }
+  .phase .advice .opt { display: flex; flex-wrap: wrap; gap: 6px; align-items: baseline; margin: 4px 0; } .phase .advice .opt small { flex-basis: 100%; padding-left: 22px; }
+  .phase .advice .opt.rec b { color: var(--ok); } .phase .advice .muted { margin: 4px 0; opacity: .75; }
+  .panel input[type="text"] { font: inherit; color: var(--ink); background: var(--well); border: 1px solid var(--hair-2); border-radius: 12px; padding: 8px 12px; min-width: 0; flex: 1 1 180px; }
+  .spin { display: inline-block; width: 11px; height: 11px; margin-right: 7px; vertical-align: -1px; border: 2px solid var(--hair-2); border-top-color: var(--amber); border-radius: 50%; animation: spin .8s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  /* No spinning under reduced motion (the global rule above also stops it); the elapsed seconds still count. */
+  @media (prefers-reduced-motion: reduce) { .spin { animation: none; border-top-color: var(--amber); } }
+  .build { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--hair); }
+  .build .step { font-weight: 500; color: var(--ink); } .build .step.failed { color: var(--bad); } .build .step.done { color: var(--ok); } .build .step.waiting-human { color: var(--warn); }
+  .build .err { color: var(--bad); font-size: 12px; margin: 6px 0; overflow-wrap: anywhere; }
+  .build .links { display: flex; flex-wrap: wrap; gap: 14px; margin-top: 8px; font-size: 12px; }
   @media (max-width: 1100px) { .panel .shell { grid-column: span 12; } }
 </style>
 </head>
@@ -275,6 +289,18 @@
       </div>
     </div>
     <div class="msg" id="plan-msg" role="status"></div>
+    <div class="build" id="build-view" hidden>
+      <h3>Crear la app</h3>
+      <p>Crea la carpeta y el repositorio privado y construye las fases, una por una. Puedes seguir el avance aquí.</p>
+      <div class="row">
+        <input type="text" id="build-name" maxlength="60" placeholder="nombre (minúsculas, dígitos y guiones)" aria-label="Nombre de la app" autocomplete="off">
+        <input type="text" id="build-parent" maxlength="1024" placeholder="carpeta donde crearla (ruta absoluta)" aria-label="Carpeta donde crear la app" autocomplete="off">
+        <input type="text" id="build-owner" maxlength="39" placeholder="propietario en GitHub" aria-label="Propietario en GitHub" autocomplete="off">
+      </div>
+      <div class="row"><button class="primary" id="build-go" type="button">Crear y construir</button></div>
+      <div class="msg" id="build-msg" role="status"></div>
+      <div id="build-progress" aria-live="polite"></div>
+    </div>
   </div></div>
   <div class="shell wide" id="projects-view"><div class="core">
     <div class="sect"><h2>Proyectos</h2><small>envía una petición de cambio en texto; arranca la fábrica en segundo plano</small></div>
@@ -570,21 +596,33 @@ setInterval(poll, 2000);
     if (!res.ok) throw new Error(json.error || "Error " + res.status);
     return json;
   }
+  // While `fn` runs the message shows a spinner and the elapsed seconds ("Planificando… 42 s"), redrawn every second.
   async function busy(button, msgId, working, fn) {
-    button.disabled = true; say(msgId, working);
-    try { await fn(); say(msgId, ""); } catch (e) { say(msgId, e.message, true); } finally { button.disabled = false; }
+    button.disabled = true;
+    const started = Date.now(), box = $(msgId);
+    const draw = () => { box.className = "msg"; box.replaceChildren(el("span", "", "spin"), document.createTextNode(working + " " + Math.floor((Date.now() - started) / 1000) + " s")); };
+    draw();
+    const timer = setInterval(draw, 1000);
+    try { await fn(); clearInterval(timer); say(msgId, ""); } catch (e) { clearInterval(timer); say(msgId, e.message, true); } finally { clearInterval(timer); button.disabled = false; syncLocks(); }
   }
   const list = (items) => { const ul = el("ul"); for (const i of items) ul.append(el("li", i)); return ul; };
 
   /* Plans */
   let plan = null, shown = 1;
+  /** An approved plan cannot be revised or approved again; applied again after busy() re-enables a button. */
+  function syncLocks() {
+    const approved = !!plan && plan.status === "approved";
+    $("revise-go").disabled = approved; $("approve-go").disabled = approved; $("revise-text").disabled = approved;
+    $("build-go").disabled = buildActive() || appExists();
+  }
   function drawPlan() {
     const body = $("plan-body"); body.replaceChildren();
     $("plan-actions").hidden = !plan;
     if (!plan) { $("plan-head").textContent = "sin plan abierto"; return; }
     const approved = plan.status === "approved";
     $("plan-head").textContent = plan.id + " · " + (approved ? "aprobado v" + plan.approvedVersion : "borrador") + " · viendo v" + shown;
-    $("revise-go").disabled = approved; $("approve-go").disabled = approved; $("revise-text").disabled = approved;
+    syncLocks();
+    drawBuild();
     const versions = el("div", undefined, "row");
     for (const v of plan.versions) {
       const b = el("button", "v" + v.version, v.version === shown ? "on" : ""); b.type = "button";
@@ -598,7 +636,79 @@ setInterval(poll, 2000);
       list(p.data.map((d) => d.name + " (" + d.fields.join(", ") + ")")), el("h3", "Fases"),
       list(p.phases.map((f) => f.id + " · " + f.title + (f.goal ? ": " + f.goal : ""))), el("h3", "Riesgos"), list(p.risks));
   }
-  function open(record) { plan = record; shown = record.versions[record.versions.length - 1].version; drawPlan(); loadPlans(); }
+  /* Build the app: form, remembered folder and owner, and the progress the create command records. */
+  const STEPS = {
+    starting: "Arrancando la creación…", creating: "Creando la carpeta, el andamiaje y el repositorio privado…", "building-phases": "Construyendo las fases (una por una)…",
+    done: "Listo: la app está creada y sus fases terminadas", failed: "Falló", "waiting-human": "Parado: una fase espera una decisión tuya",
+  };
+  const ACTIVE = ["starting", "creating", "building-phases"];
+  const remember = (key, value) => { try { value ? localStorage.setItem(key, value) : localStorage.removeItem(key); } catch {} };
+  const recall = (key) => { try { return localStorage.getItem(key) || ""; } catch { return ""; } };
+  const slug = (text) => String(text || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").split("-").slice(0, 3).join("-").slice(0, 40) || "mi-app";
+  let formFor = null, buildPhases = null;
+  // Each cause that stopped a phase on its own line (a phase saved before causes were kept apart has one), and the
+  // answer the owner gave with the last retry.
+  function causes(ph) {
+    const box = document.createDocumentFragment();
+    const list = ph.reasons?.length ? ph.reasons : ph.reason ? [ph.reason] : [];
+    if (list.length) { const ul = el("ul", undefined, "causes"); for (const r of list) ul.append(el("li", r)); box.append(ul); }
+    if (ph.answer?.text) box.append(el("p", "Tu respuesta: " + ph.answer.text, "answered"));
+    return box;
+  }
+  const appExists = () => !!plan?.build?.dir;
+  const buildActive = () => !!plan?.build && (plan.build.running ?? ACTIVE.includes(plan.build.status));
+  function drawBuild() {
+    const approved = plan?.status === "approved";
+    $("build-view").hidden = !approved;
+    if (!approved) { formFor = null; return; }
+    if (formFor !== plan.id) {
+      formFor = plan.id; buildPhases = null;
+      $("build-name").value = plan.build?.project || slug(plan.idea);
+      $("build-parent").value = recall("factory.build.parent"); $("build-owner").value = recall("factory.build.owner");
+    }
+    $("build-go").disabled = buildActive() || appExists();
+    const box = $("build-progress"); box.replaceChildren();
+    const b = plan.build;
+    if (!b) return;
+    box.append(el("p", STEPS[b.status] || b.status, "step " + b.status));
+    if (b.dir) box.append(el("p", "Carpeta: " + b.dir));
+    if (b.repoUrl) { const a = el("a", b.repoUrl); if (/^https?:\/\//.test(b.repoUrl)) { a.href = b.repoUrl; a.target = "_blank"; a.rel = "noopener"; } const p = el("p", "Repositorio: "); p.append(a); box.append(p); }
+    if (b.error) box.append(el("p", b.error, "err"));
+    for (const ph of buildPhases?.phases ?? []) {
+      const row = el("div", undefined, "phase");
+      row.append(el("b", ph.id), el("span", ph.title), el("span", ph.status, "st " + ph.status));
+      if (ph.prUrl) { const a = el("a", ph.prUrl); if (/^https?:\/\//.test(ph.prUrl)) { a.href = ph.prUrl; a.target = "_blank"; a.rel = "noopener"; } row.append(a); }
+      row.append(causes(ph));
+      box.append(row);
+    }
+    const links = el("div", undefined, "links");
+    for (const [text, href] of [["Ver las ejecuciones en vivo", "#view"], ["Ver las fases del proyecto", "#phases-view"]]) { const a = el("a", text); a.href = href; links.append(a); }
+    box.append(links);
+  }
+  // Re-reads the plan's build record (and its phases once the project exists) without touching the version being viewed.
+  async function refreshBuild() {
+    if (!plan) return;
+    const id = plan.id;
+    try {
+      const fresh = await api("GET", "/api/plans/" + encodeURIComponent(id));
+      if (plan?.id !== id) return;
+      plan.build = fresh.build ?? null;
+      buildPhases = null;
+      if (plan.build?.project && plan.build.status !== "starting" && plan.build.status !== "creating") {
+        try { buildPhases = (await api("GET", "/api/projects/" + encodeURIComponent(plan.build.project) + "/phases")).state; } catch {}
+      }
+      drawBuild();
+    } catch {}
+  }
+  $("build-go").addEventListener("click", (ev) => busy(ev.target, "build-msg", "Creando la app…", async () => {
+    const parent = $("build-parent").value.trim(), owner = $("build-owner").value.trim();
+    await api("POST", "/api/plans/" + encodeURIComponent(plan.id) + "/build", { name: $("build-name").value.trim(), parent, owner });
+    remember("factory.build.parent", parent); remember("factory.build.owner", owner);
+    await refreshBuild();
+  }));
+  setInterval(() => { if (buildActive()) refreshBuild(); }, 3000);
+
+  function open(record) { plan = record; shown = record.versions[record.versions.length - 1].version; drawPlan(); loadPlans(); refreshBuild(); }
   async function loadPlans() {
     try {
       const plans = await api("GET", "/api/plans"), box = $("plan-list"); box.replaceChildren();
@@ -648,8 +758,41 @@ setInterval(poll, 2000);
       }
     } catch (e) { say("phases-msg", e.message, true); }
   }
+  // What the owner typed for each waiting phase, kept across the 3 s refresh; a focused answer box is never redrawn.
+  const drafts = {};
+  // The advice option the owner chose per decision, per waiting phase, kept across the refresh like the drafts.
+  const picks = {};
+  // The answer text for the chosen options, one line per decision in the advice's order.
+  function adviceText(advice, picked) {
+    return advice.decisions.flatMap((d, i) => { const o = d.options[picked[i]]; return o ? [d.question + " → " + o.label + " (" + o.why + ")"] : []; }).join("\n");
+  }
+  // The factory's advice for a waiting phase: each decision as choices with the recommended one marked; choosing fills
+  // the answer box, which the owner can still edit. Without advice the plain causes and the answer box are enough.
+  function adviceBox(ph, key, area) {
+    const box = el("div", undefined, "advice");
+    if (!ph.advice) {
+      if (ph.adviceError) box.append(el("p", "No se pudo preparar el consejo (" + ph.adviceError + "). Decide con las causas de arriba.", "muted"));
+      return box;
+    }
+    box.append(el("h4", "Consejo de la fábrica"));
+    // Choices belong to this piece of advice; newer advice (from the CLI or a re-ask) starts them over.
+    const picked = picks[key]?.at === ph.advice.at ? picks[key].sel : (picks[key] = { at: ph.advice.at, sel: {} }).sel;
+    ph.advice.decisions.forEach((d, di) => {
+      const set = el("fieldset"); set.append(el("legend", d.question));
+      d.options.forEach((o, i) => {
+        const label = el("label", undefined, i === d.recommended ? "opt rec" : "opt"), input = el("input");
+        input.type = "radio"; input.name = "advice-" + key + "-" + di; input.checked = picked[di] === i;
+        input.addEventListener("change", () => { picked[di] = i; area.value = drafts[key] = adviceText(ph.advice, picked); });
+        label.append(input, el("b", o.label + (i === d.recommended ? " (recomendada)" : "")), el("small", o.why + " · " + o.tradeoffs));
+        set.append(label);
+      });
+      box.append(set);
+    });
+    box.append(el("p", "O escribe tu propia respuesta abajo.", "muted"));
+    return box;
+  }
   async function loadPhases() {
-    if (!current) return;
+    if (!current || $("phases-body").contains(document.activeElement) && document.activeElement.tagName === "TEXTAREA") return;
     try {
       const { state } = await api("GET", "/api/projects/" + encodeURIComponent(current) + "/phases"), box = $("phases-body");
       $("phases-head").textContent = current + (state ? " · plan " + state.planId + " v" + state.planVersion : "");
@@ -659,14 +802,33 @@ setInterval(poll, 2000);
         const row = el("div", undefined, "phase");
         row.append(el("b", ph.id), el("span", ph.title), el("span", ph.status, "st " + ph.status));
         if (ph.risk) row.append(el("span", "riesgo " + ph.risk));
-        if (ph.reason) row.append(el("span", ph.reason));
         if (ph.prUrl) { const a = el("a", ph.prUrl); if (/^https?:\/\//.test(ph.prUrl)) { a.href = ph.prUrl; a.target = "_blank"; a.rel = "noopener"; } row.append(a); }
+        row.append(causes(ph));
         if (ph.status === "waiting-human") {
-          for (const decision of ["merged", "retry", "skip"]) {
-            const b = el("button", decision); b.type = "button";
+          const key = current + "/" + ph.id;
+          const area = el("textarea"); area.maxLength = 4000; area.value = drafts[key] || "";
+          area.placeholder = "Tu respuesta a lo de arriba (opcional): qué debe cambiar. Se envía con «Repetir con mi respuesta».";
+          area.setAttribute("aria-label", "Tu respuesta para la fase " + ph.id);
+          area.addEventListener("input", () => { drafts[key] = area.value; });
+          row.append(adviceBox(ph, key, area), area);
+          const again = el("button", ph.advice ? "Pedir consejo otra vez" : "Pedir consejo"); again.type = "button";
+          again.addEventListener("click", () => busy(again, "phases-msg", "Preparando el consejo…", async () => {
+            const draft = (drafts[key] || "").trim();
+            await api("POST", "/api/projects/" + encodeURIComponent(current) + "/phases/" + encodeURIComponent(ph.id) + "/advice", draft ? { draft } : {});
+            delete picks[key];
+            await loadPhases();
+          }));
+          row.append(again);
+          for (const [decision, label] of [["merged", "Ya la he mergeado"], ["retry", "Repetir con mi respuesta"], ["skip", "Saltar la fase"]]) {
+            const b = el("button", label); b.type = "button";
             b.addEventListener("click", () => busy(b, "phases-msg", "Resolviendo…", async () => {
-              await api("POST", "/api/projects/" + encodeURIComponent(current) + "/phases/" + encodeURIComponent(ph.id) + "/resolve", { decision });
+              const answer = (drafts[key] || "").trim();
+              await api("POST", "/api/projects/" + encodeURIComponent(current) + "/phases/" + encodeURIComponent(ph.id) + "/resolve", decision === "retry" && answer ? { decision, answer } : { decision });
+              delete drafts[key];
+              delete picks[key];
               await loadPhases();
+              // A decision that leaves phases to build starts them in the background; follow them in the plan view.
+              setTimeout(refreshBuild, 4000);
             }));
             row.append(b);
           }

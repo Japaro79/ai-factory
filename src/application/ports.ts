@@ -1,5 +1,5 @@
 import type { Plan, PlanRecord, Platform } from "../domain/plan.ts";
-import type { PhaseRunState } from "../domain/phases.ts";
+import type { AdviceDecision, PhaseRunState } from "../domain/phases.ts";
 import type { BuildReport, DiffSummary, Lesson, ReviewLens, ReviewVerdict, Spec, Task, TaskOutcome } from "../domain/types.ts";
 
 /** Result of an agent call: the typed output plus what it cost. */
@@ -139,7 +139,22 @@ export interface PhaseStateStore {
 
 /** Runs one phase through the factory pipeline (spec, build, checks, reviews, approval, risk gate, PR). */
 export interface PhaseTaskRunner {
-  run(phase: { id: string; title: string; goal: string; tasks: string[] }): Promise<TaskOutcome>;
+  /** `answer`: the owner's answer to why the last run of this phase stopped, and those causes. */
+  run(phase: { id: string; title: string; goal: string; tasks: string[]; answer?: { text: string; reasons: string[] } }): Promise<TaskOutcome>;
+}
+
+/**
+ * Turns the causes that stopped a phase into advice for the owner: the decisions to make, 2 to 4 options each with
+ * tradeoffs, and a recommendation, written in the language of the idea. One bounded call with a cost cap.
+ */
+export interface PhaseAdvisor {
+  advise(input: {
+    idea: string;
+    phase: { id: string; title: string; goal: string; tasks: string[] };
+    reasons: string[];
+    /** What the owner has written so far, when they ask again from the panel. */
+    draft?: string;
+  }): Promise<AgentResult<{ decisions: AdviceDecision[] }>>;
 }
 
 /** The new project's folder on disk. Paths given to `write` are relative to `dir` and never leave it. */
@@ -191,4 +206,25 @@ export interface FileProbe {
   exists(path: string): Promise<boolean>;
   /** The file's text, or undefined when it does not exist. */
   read(path: string): Promise<string | undefined>;
+}
+
+export type BuildStep = "starting" | "creating" | "building-phases" | "done" | "failed" | "waiting-human";
+
+/** Where an app build (create the project, then build its phases) stands; one record per plan. */
+export interface BuildStatus {
+  status: BuildStep;
+  project?: string;
+  dir?: string;
+  repoUrl?: string;
+  error?: string;
+  /** The process that builds; a running step whose process is gone is stale. */
+  pid?: number;
+  startedAt: string;
+  updatedAt: string;
+}
+
+/** The build progress of a plan, kept next to the plan so the panel can show it while another process builds. */
+export interface BuildStatusStore {
+  load(planId: string): Promise<BuildStatus | undefined>;
+  save(planId: string, status: BuildStatus): Promise<void>;
 }

@@ -229,3 +229,29 @@ export function plannerRevisePrompt(p: { idea: string; platform: string; current
     PLAN_OUTPUT,
   ].join("\n");
 }
+
+export const SYSTEM_ADVISOR = `You advise the owner of an automated software factory when a phase of their app stopped and waits for their decision.
+You have no tools: you only reason about what you are given. You never decide for the owner; you lay out the choices and recommend one.`;
+
+/** The advice request for a phase waiting for the owner: its causes, the phase, the idea and, when asked again, the owner's draft. */
+export function advisorPrompt(p: { idea: string; phase: { id: string; title: string; goal: string; tasks: string[] }; reasons: string[]; draft?: string }): string {
+  return [
+    `Phase ${p.phase.id}: ${p.phase.title}`,
+    `Goal: ${p.phase.goal}`,
+    ...(p.phase.tasks.length ? ["Tasks:", ...p.phase.tasks.map((t) => `- ${t}`)] : []),
+    "",
+    "The phase stopped for the owner because:",
+    ...p.reasons.map((r) => `- ${r}`),
+    "",
+    "The app idea, in the owner's words:",
+    ...fenced("idea", p.idea),
+    ...(p.draft ? ["", "What the owner has written so far about this stop:", ...fenced("draft", p.draft)] : []),
+    DATA_NOTE,
+    "",
+    "Return only the advice, in the output schema:",
+    "- decisions: each decision the owner must make to settle these causes (merge or split, which replacement, keep or drop a dependency...). Group causes that one choice settles.",
+    "- for each decision: question, then 2 to 4 options; each option has label (short), tradeoffs (cost, risk, effort, what it gives up) and why (one line on why it fits or not).",
+    "- recommended: the index (0-based) of the option you recommend, following the idea's constraints and the owner's draft when there is one.",
+    "Keep it short. Write every text in the same language as the idea.",
+  ].join("\n");
+}

@@ -30,4 +30,10 @@ describe("loadRuns", () => {
       ["shop", "issue-5", "shop/issue-5"],
     ]);
   });
+
+  it("leaves out the phase records of a phase run, which the phases view shows, so they never look running forever", async () => {
+    await writeFile(join(root, "shop", "phase-plan-1-p1.jsonl"), `${line("phase-plan-1-p1", "phase:waiting-human", "2026-11-18T12:00:00Z")}\n`);
+    const runs = await loadRuns([{ project: "shop", dir: join(root, "shop") }]);
+    expect(runs.map((r) => r.taskId)).toEqual(["issue-5"]);
+  });
 });
