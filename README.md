@@ -13,8 +13,10 @@ It works on any repository: it detects the stack (Node, Flutter, Go, Rust, Pytho
 with the right checks and risk rules. A live local dashboard shows every run of every project.
 
 > **Status.** The issue/text pipeline, the global technical memory and the session memory for agents are working. Building
-> new apps from an idea (plan → approve → create → build by phases → deliver) is built and tested with fakes and dry runs,
-> but has not yet built a real app end to end. See [Roadmap](#roadmap).
+> new apps from an idea (plan → approve → create → build by phases) has had its first real test: from a real idea, the
+> real planner, a private repository and real phase runs produced a Windows desktop app whose three phases were built,
+> reviewed and merged. The app starts, packages and passes its tests; its features were not tried by hand and the
+> delivery step was not run on it. See [Roadmap](#roadmap).
 
 ## How it works
 
@@ -502,8 +504,11 @@ A release is a `v<version>` tag, a GitHub release with notes grouped by type, an
 5. ~~**Factory app**~~: done, see [Dashboard and panel](#dashboard-and-panel).
 6. ~~**Delivery**~~: done, see [Deliver an app](#deliver-an-app).
 7. **First real app end to end**: from a real idea to a working app with the real planner, a private repo and real
-   phase runs, not only fakes and dry runs.
-8. **npm**: publish `@japaro79/ai-factory` to the registry.
+   phase runs, not only fakes and dry runs. The first real test built, reviewed and merged the three phases of a
+   Windows desktop app, and fixed the factory defects it found on the way. Still open: trying the app's features by
+   hand, its installer, and the delivery step on a real app.
+8. **npm**: publish `@japaro79/ai-factory` to the registry. The package is verified with `npm pack` and an isolated
+   global install; publishing is the owner's step ([#37](https://github.com/Japaro79/ai-factory/issues/37)).
 
 ## Credits
 
