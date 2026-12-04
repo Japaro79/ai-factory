@@ -158,7 +158,7 @@ export function scaffoldFor(record: PlanRecord, name: string): Scaffold {
   const files: ScaffoldFile[] = [
     ...(t ? t.files(name) : []),
     { path: "README.md", content: readme },
-    { path: ".gitignore", content: `${[...(t?.ignore ?? []), ".factory/runs/", "*.log"].join("\n")}\n` },
+    { path: ".gitignore", content: `${[...(t?.ignore ?? []), ".factory/runs/", ".factory/phases.json*", "*.log"].join("\n")}\n` },
     ...record.versions.map((v) => ({ path: `docs/plan/v${v.version}.md`, content: renderPlanMarkdown(record, v.version) })),
     ...plan.phases.map((ph) => ({
       path: `docs/specs/phase-${slugId(ph.id)}.md`,
