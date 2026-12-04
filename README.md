@@ -410,7 +410,7 @@ A platform without a build command is recorded as `skipped: no build command for
 - `provider` on any role's settings: which AI runs it; see [Choosing the AI per role](#choosing-the-ai-per-role).
 - `checks.commands`: what must exit 0 after every build round.
 - `specWriter`, `builder`, `reviewers.*`: model, effort and turn limit per role; `builder.allowedBash` is the shell allowlist (the builder also always has a guarded `git rm <relative paths>` to delete files: plain paths of letters, digits and `. _ / @ + = -` only, no flags beyond separate `-r -f -q`, never `.git` or `.factory`).
-- `limits`: `maxRounds`, `maxCostUsd` (estimated, at API list prices).
+- `limits`: `maxRounds`, `maxCostUsd` (estimated, at API list prices). Once the spend passes `maxCostUsd` the factory starts no more paid work (build, review or lessons); a step that crosses it still delivers its pull request, which says the limit was passed (a draft needing a human unless the reviews approved). A spec that crosses it fails the run.
 - `risk`: `highRiskPaths` (glob + reason), `maxLowRiskChangedLines` (lock files such as `package-lock.json` do not count toward it), `testPathPatterns`.
 
 A full example: [examples/project.json](examples/project.json).
