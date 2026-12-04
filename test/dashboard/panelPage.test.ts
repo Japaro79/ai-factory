@@ -81,6 +81,16 @@ describe("panel page", () => {
     expect(script).toContain("#phases-view");
   });
 
+  it("shows the phases of a build as soon as a plan is opened, and does not offer to create an app that exists", () => {
+    const script = /<script id="panel-script">([\s\S]*?)<\/script>/.exec(html)?.[1] ?? "";
+    // Opening a plan reads its build and phases at once, not only while a build runs.
+    expect(script).toMatch(/function open\(record\) \{[^\n]*refreshBuild\(\);/);
+    // Once the project folder exists, creating it again would fail: the button stays disabled.
+    const locks = /function syncLocks\(\) \{[\s\S]*?\r?\n  \}\r?\n/.exec(script)?.[0] ?? "";
+    expect(locks).toContain('$("build-go").disabled = buildActive() || appExists();');
+    expect(script).toContain("const appExists = () => !!plan?.build?.dir;");
+  });
+
   it("keeps the panel script valid JavaScript", () => {
     const script = /<script id="panel-script">([\s\S]*?)<\/script>/.exec(html)?.[1] ?? "";
     expect(() => new Function(script)).not.toThrow();

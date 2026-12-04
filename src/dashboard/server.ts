@@ -44,7 +44,9 @@ async function loadDir({ project, dir }: RunSource): Promise<ProjectRun[]> {
             return []; // a line being written right now
           }
         });
-      if (!lines.length) return undefined;
+      // A phase run records its phase decisions ("phase:merged", "phase:waiting-human") apart from the task run of
+      // the phase; the phases view shows them, and as a run they would never end.
+      if (!lines.length || lines.every((l) => l.step.startsWith("phase:"))) return undefined;
       const run = summarizeRun(lines);
       return { ...run, project, key: `${project}/${run.taskId}` };
     }),

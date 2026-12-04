@@ -608,7 +608,7 @@ setInterval(poll, 2000);
   function syncLocks() {
     const approved = !!plan && plan.status === "approved";
     $("revise-go").disabled = approved; $("approve-go").disabled = approved; $("revise-text").disabled = approved;
-    $("build-go").disabled = buildActive();
+    $("build-go").disabled = buildActive() || appExists();
   }
   function drawPlan() {
     const body = $("plan-body"); body.replaceChildren();
@@ -641,6 +641,7 @@ setInterval(poll, 2000);
   const recall = (key) => { try { return localStorage.getItem(key) || ""; } catch { return ""; } };
   const slug = (text) => String(text || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").split("-").slice(0, 3).join("-").slice(0, 40) || "mi-app";
   let formFor = null, buildPhases = null;
+  const appExists = () => !!plan?.build?.dir;
   const buildActive = () => !!plan?.build && (plan.build.running ?? ACTIVE.includes(plan.build.status));
   function drawBuild() {
     const approved = plan?.status === "approved";
@@ -651,7 +652,7 @@ setInterval(poll, 2000);
       $("build-name").value = plan.build?.project || slug(plan.idea);
       $("build-parent").value = recall("factory.build.parent"); $("build-owner").value = recall("factory.build.owner");
     }
-    $("build-go").disabled = buildActive();
+    $("build-go").disabled = buildActive() || appExists();
     const box = $("build-progress"); box.replaceChildren();
     const b = plan.build;
     if (!b) return;
@@ -693,7 +694,7 @@ setInterval(poll, 2000);
   }));
   setInterval(() => { if (buildActive()) refreshBuild(); }, 3000);
 
-  function open(record) { plan = record; shown = record.versions[record.versions.length - 1].version; drawPlan(); loadPlans(); }
+  function open(record) { plan = record; shown = record.versions[record.versions.length - 1].version; drawPlan(); loadPlans(); refreshBuild(); }
   async function loadPlans() {
     try {
       const plans = await api("GET", "/api/plans"), box = $("plan-list"); box.replaceChildren();
