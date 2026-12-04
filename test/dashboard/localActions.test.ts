@@ -3,11 +3,12 @@ import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { JsonBuildStatusStore } from "../../src/adapters/buildStatusStore.ts";
 import { JsonPhaseStateStore } from "../../src/adapters/phaseStateStore.ts";
 import { OfflinePlanner } from "../../src/adapters/offlinePlanner.ts";
 import { JsonPlanStore } from "../../src/adapters/planStore.ts";
 import { ProjectRegistry } from "../../src/adapters/projectRegistry.ts";
-import { localActions } from "../../src/dashboard/actions.ts";
+import { localActions, type LocalActionsDeps } from "../../src/dashboard/actions.ts";
 import type { PhaseRunState } from "../../src/domain/phases.ts";
 
 let dir: string;
@@ -15,18 +16,19 @@ let spawned: string[][];
 let audits: unknown[];
 let planners: boolean[];
 
-const actions = () =>
-  localActions({
+const depsOf = (): LocalActionsDeps => ({
     plans: new JsonPlanStore(join(dir, "plans")),
     registry: new ProjectRegistry(join(dir, "projects.json")),
     phaseStore: new JsonPhaseStateStore(),
+    build: new JsonBuildStatusStore(join(dir, "plans")),
     planner: ({ dryRun }) => {
       planners.push(dryRun);
       return new OfflinePlanner();
     },
     auditFor: () => ({ record: async (e) => void audits.push(e) }),
     spawnFactory: (args) => void spawned.push(args),
-  });
+});
+const actions = () => localActions(depsOf());
 
 beforeEach(async () => {
   dir = await mkdtemp(join(tmpdir(), "factory-actions-"));
@@ -90,5 +92,101 @@ describe("localActions", () => {
     expect(audits).toHaveLength(1);
     await expect(a.resolvePhase({ project: "acme", phaseId: "phase-1", decision: "skip" })).rejects.toThrow();
     await expect(a.phaseStatus("ghost")).rejects.toThrow(/Unknown project/);
+  });
+
+  it("continues the phase run after a decision that leaves phases to build, and only then", async () => {
+    const a = actions();
+    const base = { planId: "p1", planVersion: 1 };
+    const waiting = { id: "phase-1", title: "Base", status: "waiting-human" as const, reason: "needs a look", updatedAt: "2026-11-20T10:00:00Z" };
+    const next = { id: "phase-2", title: "More", status: "pending" as const, updatedAt: "2026-11-20T10:00:00Z" };
+    await new JsonPhaseStateStore().save(join(dir, "acme"), { ...base, phases: [waiting, next] });
+    expect((await a.resolvePhase({ project: "acme", phaseId: "phase-1", decision: "merged" })).status).toBe("pending");
+    expect(spawned).toEqual([["phases", "run", "--project", "acme"]]);
+    await new JsonPhaseStateStore().save(join(dir, "acme"), { ...base, phases: [waiting] });
+    expect((await a.resolvePhase({ project: "acme", phaseId: "phase-1", decision: "skip" })).status).toBe("done");
+    expect(spawned).toHaveLength(1);
+  });
+
+  describe("buildApp", () => {
+    const build = () => new JsonBuildStatusStore(join(dir, "plans"));
+    const approved = async (a = actions()) => {
+      const plan = await a.newIdea({ text: "a todo app for shops", platform: "pc", dryRun: true });
+      await a.approvePlan({ id: plan.id });
+      return plan.id;
+    };
+    const input = (id: string, over: Record<string, string> = {}) => ({ id, name: "acme-shop", parent: dir, owner: "acme", ...over });
+
+    it("writes build.json as starting and spawns the create command with --run-phases", async () => {
+      const a = actions();
+      const id = await approved(a);
+      expect(await a.buildApp(input(id))).toEqual({ started: true });
+      expect(spawned).toEqual([["create", id, "--name", "acme-shop", "--parent", dir, "--owner", "acme", "--run-phases"]]);
+      expect(await build().load(id)).toMatchObject({ status: "starting", project: "acme-shop" });
+      expect((await a.getPlan(id)).build).toMatchObject({ status: "starting", project: "acme-shop" });
+    });
+
+    it("refuses a plan that is not approved, spawning and writing nothing", async () => {
+      const a = actions();
+      const draft = await a.newIdea({ text: "a todo app for shops", platform: "pc", dryRun: true });
+      await expect(a.buildApp(input(draft.id))).rejects.toThrow(/not approved/);
+      expect(spawned).toEqual([]);
+      expect(await build().load(draft.id)).toBeUndefined();
+      expect((await a.getPlan(draft.id)).build).toBeNull();
+    });
+
+    it("refuses a second build while one is active, and allows a retry after a failure", async () => {
+      const a = actions();
+      const id = await approved(a);
+      await a.buildApp(input(id));
+      await expect(a.buildApp(input(id))).rejects.toThrow(/already running/);
+      expect(spawned).toHaveLength(1);
+      await build().save(id, { status: "failed", error: "boom", startedAt: "a", updatedAt: "b" });
+      await a.buildApp(input(id, { name: "acme-two" }));
+      expect(spawned).toHaveLength(2);
+      expect(await build().load(id)).toMatchObject({ status: "starting", project: "acme-two" });
+      expect((await build().load(id))?.error).toBeUndefined();
+    });
+
+    it("starts only one build when two requests for the same plan arrive at once", async () => {
+      const a = actions();
+      const id = await approved(a);
+      const results = await Promise.allSettled([a.buildApp(input(id)), a.buildApp(input(id))]);
+      expect(results.map((r) => r.status).sort()).toEqual(["fulfilled", "rejected"]);
+      expect(String((results.find((r) => r.status === "rejected") as PromiseRejectedResult).reason)).toMatch(/already running/);
+      expect(spawned).toHaveLength(1);
+    });
+
+    it("allows a new build when the recorded build process is gone", async () => {
+      const a = actions();
+      const id = await approved(a);
+      const now = new Date().toISOString();
+      await build().save(id, { status: "building-phases", project: "acme-shop", pid: 2147483646, startedAt: now, updatedAt: now });
+      expect((await a.getPlan(id)).build).toMatchObject({ status: "building-phases", running: false });
+      await build().save(id, { status: "building-phases", project: "acme-shop", pid: process.pid, startedAt: now, updatedAt: now });
+      expect((await a.getPlan(id)).build).toMatchObject({ running: true });
+      await build().save(id, { status: "building-phases", project: "acme-shop", pid: 2147483646, startedAt: now, updatedAt: now });
+      await a.buildApp(input(id));
+      expect(spawned).toHaveLength(1);
+    });
+
+    it("refuses a bad name, owner or parent before writing or spawning", async () => {
+      const a = actions();
+      const id = await approved(a);
+      await expect(a.buildApp(input(id, { name: "Acme_Shop" }))).rejects.toThrow(/Invalid project name/);
+      await expect(a.buildApp(input(id, { owner: "-bad" }))).rejects.toThrow(/Invalid GitHub owner/);
+      await expect(a.buildApp(input(id, { parent: "relative/dir" }))).rejects.toThrow(/absolute path/);
+      await expect(a.buildApp(input(id, { parent: join(dir, "missing") }))).rejects.toThrow(/existing folder/);
+      expect(spawned).toEqual([]);
+      expect(await build().load(id)).toBeUndefined();
+    });
+
+    it("records a failed build when the process cannot be started", async () => {
+      const a = localActions({ ...depsOf(), spawnFactory: () => {
+          throw new Error("no node");
+        } });
+      const id = await approved(a);
+      await expect(a.buildApp(input(id))).rejects.toThrow(/no node/);
+      expect(await build().load(id)).toMatchObject({ status: "failed", error: "no node" });
+    });
   });
 });

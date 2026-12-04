@@ -1,5 +1,6 @@
 import { resolvePhase, runPhases, type PhaseRunnerDeps, type PhaseRunResult } from "../application/phaseRunner.ts";
-import type { PlanStore } from "../application/ports.ts";
+import { recordBuild } from "../application/buildStatus.ts";
+import type { BuildStatusStore, PlanStore } from "../application/ports.ts";
 import { HUMAN_DECISIONS, type HumanDecision, type PhaseRunState } from "../domain/phases.ts";
 import type { CommandResult } from "./plan.ts";
 
@@ -20,6 +21,8 @@ export interface PhasesCommandDeps extends PhaseRunnerDeps {
   plans: PlanStore;
   /** The plan id the app was created from (<repo>/.factory/app.json), when there is one. */
   readAppPlanId(repoPath: string): Promise<string | undefined>;
+  /** The plan's build record the panel shows; updated only when the app was built from the panel (a record exists). */
+  build?: BuildStatusStore;
 }
 
 const fail = (message: string): CommandResult => ({ code: 1, output: message, stderr: true });
@@ -50,7 +53,18 @@ export async function phasesCommand(args: PhasesArgs, deps: PhasesCommandDeps): 
       if (!id) return fail("No plan id: pass --plan <id> or create the app first (.factory/app.json not found).");
       const record = await deps.plans.load(id);
       if (!record) return fail(`Plan "${id}" not found. List plans with: factory plan list`);
-      return summary(await runPhases({ record }, deps));
+      const build = deps.build && (await deps.build.load(id).catch(() => undefined)) ? deps.build : undefined;
+      const note = (patch: Parameters<typeof recordBuild>[2]) => (build ? recordBuild(build, id, patch).catch(() => undefined) : undefined);
+      await note({ status: "building-phases", pid: process.pid });
+      let result: PhaseRunResult;
+      try {
+        result = await runPhases({ record }, deps);
+      } catch (error) {
+        await note({ status: "failed", error: error instanceof Error ? error.message : String(error) });
+        throw error;
+      }
+      await note({ status: result.status === "done" ? "done" : result.status === "waiting-human" ? "waiting-human" : "failed", error: result.status === "pending" ? "The phases did not finish." : undefined });
+      return summary(result);
     }
     if (args.action === "status") {
       const state = await deps.store.load(deps.repoPath);

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { Merger, PhaseStateStore, PhaseTaskRunner, PlanStore } from "../../src/application/ports.ts";
+import type { BuildStatus, BuildStatusStore, Merger, PhaseStateStore, PhaseTaskRunner, PlanStore } from "../../src/application/ports.ts";
 import { phasesCommand, type PhasesArgs, type PhasesCommandDeps } from "../../src/commands/phases.ts";
 import type { PhaseRunState } from "../../src/domain/phases.ts";
 import { approve, type PlanRecord } from "../../src/domain/plan.ts";
@@ -29,7 +29,7 @@ const opened = (n: number, level: "low" | "high"): TaskOutcome => ({
   missingLenses: [],
 });
 
-function setup(plans: PlanRecord[], outcomes: TaskOutcome[], appPlanId?: string) {
+function setup(plans: PlanRecord[], outcomes: TaskOutcome[], appPlanId?: string, build?: BuildStatusStore) {
   let state: PhaseRunState | undefined;
   const store: PhaseStateStore = { load: async () => state, save: async (_r, s) => void (state = structuredClone(s)) };
   const plansStore: PlanStore = { save: async () => {}, load: async (id) => plans.find((p) => p.id === id), list: async () => plans };
@@ -37,7 +37,7 @@ function setup(plans: PlanRecord[], outcomes: TaskOutcome[], appPlanId?: string)
   const tasks: PhaseTaskRunner = { run: async () => outcomes[i++]! };
   const merged: string[] = [];
   const merger: Merger = { merge: async (url) => void merged.push(url) };
-  const deps: PhasesCommandDeps = { repoPath: "/repo/shop", store, plans: plansStore, tasks, merger, audit: { record: async () => {} }, readAppPlanId: async () => appPlanId };
+  const deps: PhasesCommandDeps = { repoPath: "/repo/shop", store, plans: plansStore, tasks, merger, audit: { record: async () => {} }, readAppPlanId: async () => appPlanId, build };
   const run = (args: Partial<PhasesArgs> & { action?: string }) => phasesCommand({ json: false, ...args }, deps);
   return { run, merged, get state() { return state; } };
 }
@@ -50,6 +50,26 @@ describe("factory phases (command module)", () => {
     expect(r.output).toContain("p1  merged");
     expect(r.output).toContain("All phases are done.");
     expect(t.merged).toHaveLength(2);
+  });
+
+  it("run moves the plan's build record (the one the panel shows) to building and then to how the run ended", async () => {
+    const saved: Record<string, BuildStatus> = { "p-shop": { status: "waiting-human", project: "shop", dir: "/repo/shop", startedAt: "2026-12-04T00:00:00.000Z", updatedAt: "2026-12-04T00:10:00.000Z" } };
+    const seen: string[] = [];
+    const build: BuildStatusStore = { load: async (id) => saved[id], save: async (id, s) => void (seen.push(s.status), (saved[id] = s)) };
+    const t = setup([record("approved")], [opened(1, "low"), opened(2, "high")], "p-shop", build);
+    const r = await t.run({ action: "run" });
+    expect(r.code).toBe(1);
+    expect(seen).toEqual(["building-phases", "waiting-human"]);
+    expect(saved["p-shop"]).toMatchObject({ status: "waiting-human", project: "shop", dir: "/repo/shop", startedAt: "2026-12-04T00:00:00.000Z" });
+    expect(saved["p-shop"]?.pid).toBe(process.pid);
+  });
+
+  it("run writes no build record for a plan that has none (an app not built from the panel)", async () => {
+    const saved: Record<string, BuildStatus> = {};
+    const build: BuildStatusStore = { load: async (id) => saved[id], save: async (id, s) => void (saved[id] = s) };
+    const t = setup([record("approved")], [opened(1, "low"), opened(2, "low")], "p-shop", build);
+    expect((await t.run({ action: "run" })).code).toBe(0);
+    expect(saved).toEqual({});
   });
 
   it("run stops at a high-risk phase, exits 1 and says how to resolve it", async () => {
