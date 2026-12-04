@@ -17,6 +17,16 @@ export function isBuildActive(build: BuildStatus | undefined, opts: { isAlive?: 
   return now - Date.parse(build.updatedAt) < START_GRACE_MS || Number.isNaN(Date.parse(build.updatedAt));
 }
 
+/** Whether a process exists; signal 0 only checks. EPERM means it exists but belongs to someone else. */
+export function processAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
 export type BuildPatch = Partial<Omit<BuildStatus, "startedAt" | "updatedAt">>;
 
 /** Applies `patch` to the plan's build record: `startedAt` is kept, `updatedAt` moves, and an old error is cleared unless the patch sets one. */

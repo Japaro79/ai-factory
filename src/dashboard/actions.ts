@@ -1,6 +1,6 @@
 import { stat } from "node:fs/promises";
 import { isAbsolute } from "node:path";
-import { isBuildActive, recordBuild } from "../application/buildStatus.ts";
+import { isBuildActive, processAlive, recordBuild } from "../application/buildStatus.ts";
 import { OWNER_RULE } from "../application/createProject.ts";
 import type { PhaseRunResult } from "../application/phaseRunner.ts";
 import { advisePhase, resolvePhase } from "../application/phaseRunner.ts";
@@ -123,15 +123,5 @@ export function localActions(deps: LocalActionsDeps): PanelActions {
         throw new Error(message);
       }
       return { started: true as const };
-  }
-}
-
-/** Whether a process exists; signal 0 only checks. EPERM means it exists but belongs to someone else. */
-function processAlive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === "EPERM";
   }
 }

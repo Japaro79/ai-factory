@@ -1,4 +1,4 @@
-import { recordBuild } from "../application/buildStatus.ts";
+import { isBuildActive, processAlive, recordBuild } from "../application/buildStatus.ts";
 import { createProject, type CreateDeps, type CreateResult } from "../application/createProject.ts";
 import type { PhaseRunResult } from "../application/phaseRunner.ts";
 import type { BuildStatusStore } from "../application/ports.ts";
@@ -46,6 +46,11 @@ export async function createCommand(args: CreateArgs, deps: CreateCommandDeps): 
   if (args.runPhases && args.dryRun) return fail("--run-phases cannot be used with --dry-run: a dry run creates no GitHub repository, so there is nothing to open pull requests on. Nothing was written.");
   const planId = args.id;
   const name = args.name;
+  // Another live process owns the plan's build record: never overwrite it. The panel's own start record has no pid yet, and a record of this process is ours.
+  const active = deps.build ? await deps.build.load(planId).catch(() => undefined) : undefined;
+  if (active?.pid !== undefined && active.pid !== process.pid && isBuildActive(active, { isAlive: processAlive })) {
+    return fail(`A build of plan ${planId} is already running (process ${active.pid}). Wait for it to finish, or stop that process, before running create again. Nothing was written.`);
+  }
   const record = (patch: Parameters<typeof recordBuild>[2]) => (args.runPhases && deps.build ? recordBuild(deps.build, planId, patch).catch(() => undefined) : Promise.resolve(undefined));
   let result: CreateResult | undefined;
   try {
