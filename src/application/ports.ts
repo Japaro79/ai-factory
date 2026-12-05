@@ -1,4 +1,5 @@
 import type { Plan, PlanRecord, Platform } from "../domain/plan.ts";
+import type { DeliveryInput } from "../domain/delivery.ts";
 import type { AdviceDecision, PhaseRunState } from "../domain/phases.ts";
 import type { BuildReport, DiffSummary, Lesson, ReviewLens, ReviewVerdict, Spec, Task, TaskOutcome } from "../domain/types.ts";
 
@@ -198,9 +199,9 @@ export interface ProjectCatalog {
   find(name: string): Promise<{ repoPath: string } | undefined>;
 }
 
-/** Renders the project's `.factory/project.json` from the files already written in `dir`. */
+/** Renders the project's `.factory/project.json` from the files already written in `dir`; `delivery` is the approved plan's proposal, written as the `delivery` key. */
 export interface ProjectConfigBuilder {
-  render(dir: string, githubRepo: string): string;
+  render(dir: string, githubRepo: string, delivery?: DeliveryInput): string;
 }
 
 export interface CommandExecution {

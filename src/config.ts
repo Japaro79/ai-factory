@@ -43,8 +43,8 @@ const DEFAULT_LESSON_WRITER = { model: "claude-sonnet-5-5", effort: "medium", ma
 
 const buildSpec = z.object({ command: z.string().min(1), artifacts: z.array(z.string().min(1)) });
 
-/** Optional: a project without `delivery` behaves exactly as before. */
-const deliverySchema = z.object({
+/** Optional: a project without `delivery` behaves exactly as before. Shared with the plan, which proposes the same section. */
+export const deliverySchema = z.object({
   platforms: z.array(z.enum(PLATFORMS)).default([]),
   smoke: z
     .object({

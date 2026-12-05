@@ -2,6 +2,7 @@ import { mkdir, readdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
 import type { PlanStore } from "../application/ports.ts";
+import { deliverySchema } from "../config.ts";
 import { PLATFORMS, renderPlanMarkdown, type PlanRecord } from "../domain/plan.ts";
 import { FACTORY_HOME } from "./projectRegistry.ts";
 
@@ -14,6 +15,8 @@ export const planSchema = z.object({
   data: z.array(z.object({ name: z.string().min(1), fields: z.array(z.string()) })),
   phases: z.array(z.object({ id: z.string().min(1), title: z.string().min(1), goal: z.string(), tasks: z.array(z.string()) })),
   risks: z.array(z.string()),
+  /** Optional, so every plan stored before it existed still loads. Same shape as the project config's `delivery`. */
+  delivery: deliverySchema.optional(),
 });
 
 const recordSchema = z.object({

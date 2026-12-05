@@ -1,5 +1,7 @@
 /** An app plan: pure types and the rules that keep it consistent. No I/O; the planner and the store are ports. */
 
+import type { DeliveryInput, Platform as DeliveryPlatform } from "./delivery.ts";
+
 export const PLATFORMS = ["pc", "mobile", "both"] as const;
 export type Platform = (typeof PLATFORMS)[number];
 
@@ -12,6 +14,8 @@ export interface Plan {
   data: { name: string; fields: string[] }[];
   phases: { id: string; title: string; goal: string; tasks: string[] }[];
   risks: string[];
+  /** The delivery section the planner proposes; `factory create` writes it into the project config. Absent in older plans. */
+  delivery?: DeliveryInput;
 }
 
 export interface PlanVersion {
@@ -59,6 +63,43 @@ export function validatePlan(plan: Plan, platform?: Platform): void {
   }
   if (platform !== undefined && plan.platform !== platform) {
     throw new Error(`Invalid plan: it targets "${plan.platform}" but the requested platform is "${platform}".`);
+  }
+  if (plan.delivery) validateDelivery(plan.delivery);
+}
+
+/** An artifact must stay inside the repository: relative, with no drive, no leading slash and no `..` segment. */
+const insideRepository = (path: string) => path.trim() !== "" && !/^([\\/~]|[A-Za-z]:)/.test(path) && !path.split(/[\\/]/).includes("..");
+
+/** Control (C0, C1, CR, LF, TAB, NUL) and format characters (zero width, bidi overrides, BOM): what is shown must be what runs. */
+const HIDDEN = /[\p{Cc}\p{Cf}]/u;
+
+/** Refuses text a reader could see differently from what runs. The one check for every delivery command, pattern and path. */
+function plainText(text: string, what: string): void {
+  if (HIDDEN.test(text)) throw new Error(`Invalid plan: the delivery ${what} contains a control or invisible character.`);
+}
+
+function validateDelivery(delivery: DeliveryInput): void {
+  if (delivery.smoke) {
+    plainText(delivery.smoke.command, "smoke command");
+    if (delivery.smoke.command.trim() === "") throw new Error("Invalid plan: the delivery smoke command is empty.");
+    plainText(delivery.smoke.expectOutput ?? "", "smoke expected output");
+  }
+  if (delivery.readme) {
+    plainText(delivery.readme.path, "readme path");
+    if (!insideRepository(delivery.readme.path)) throw new Error(`Invalid plan: the delivery readme path "${delivery.readme.path}" must be a path inside the repository.`);
+  }
+  for (const [platform, build] of Object.entries(delivery.builds ?? {})) {
+    if (!(delivery.platforms ?? []).includes(platform as DeliveryPlatform)) {
+      throw new Error(`Invalid plan: the delivery has a build for "${platform}" but it is not in its platforms.`);
+    }
+    plainText(build.command, `build command for "${platform}"`);
+    if (build.command.trim() === "") throw new Error(`Invalid plan: the delivery build command for "${platform}" is empty.`);
+    for (const artifact of build.artifacts) {
+      plainText(artifact, `artifact for "${platform}"`);
+      if (!insideRepository(artifact)) {
+        throw new Error(`Invalid plan: the delivery artifact "${artifact}" for "${platform}" must be a path inside the repository.`);
+      }
+    }
   }
 }
 
@@ -122,5 +163,23 @@ export function renderPlanMarkdown(record: PlanRecord, version: number): string 
     "",
     ...list(p.risks),
     "",
+    ...(p.delivery ? deliverySection(p.delivery) : []),
   ].join("\n");
+}
+
+/** Inline code that survives backticks inside the text: the fence is one longer than the longest run in it. */
+function code(text: string): string {
+  const fence = "`".repeat(Math.max(0, ...(text.match(/`+/g) ?? []).map((run) => run.length)) + 1);
+  return fence.length === 1 ? `${fence}${text}${fence}` : `${fence} ${text} ${fence}`;
+}
+
+/** What the owner reads before approving: exactly the commands that would run and the files they must produce. */
+function deliverySection(d: DeliveryInput): string[] {
+  const { smoke } = d;
+  const smokeLine = smoke
+    ? `Smoke: ${code(smoke.command)} (timeout ${smoke.timeoutSeconds ?? 60}s${smoke.expectOutput ? `, expected output: ${code(smoke.expectOutput)}` : ""})`
+    : "Smoke: none";
+  const builds = Object.entries(d.builds ?? {}).map(([platform, b]) => `- ${platform}: ${code(b.command)} produces ${b.artifacts.map(code).join(", ")}`);
+  const readme = d.readme && d.readme.path !== "README.md" ? [`Readme: ${code(d.readme.path)}`] : [];
+  return ["## Delivery", "", `Platforms: ${d.platforms?.length ? d.platforms.join(", ") : "none"}`, smokeLine, ...readme, "Builds:", ...(builds.length ? builds : ["- none"]), ""];
 }

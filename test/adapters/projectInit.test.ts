@@ -3,8 +3,8 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { buildProjectConfig, initProject, parseGithubRemote, PROJECT_CONFIG } from "../../src/adapters/projectInit.ts";
-import { configSchema, loadConfig } from "../../src/config.ts";
+import { buildProjectConfig, initProject, parseGithubRemote, PROJECT_CONFIG, projectConfigBuilder } from "../../src/adapters/projectInit.ts";
+import { configSchema, loadConfig, resolveDelivery } from "../../src/config.ts";
 
 const scratch: string[] = [];
 const git = { githubRepo: "acme/shop", baseBranch: "main" };
@@ -70,6 +70,30 @@ describe("buildProjectConfig", () => {
 
   it("refuses a Node project without a test script", () => {
     expect(() => buildProjectConfig(repo({ "package.json": "{}" }), git)).toThrow(/no "test" script/);
+  });
+});
+
+describe("projectConfigBuilder", () => {
+  const dir = () => repo({ "go.mod": "" });
+
+  it("writes no delivery key without a delivery, and the same text as before", () => {
+    const d = dir();
+    const text = projectConfigBuilder.render(d, "acme/shop");
+    expect("delivery" in JSON.parse(text)).toBe(false);
+    expect(text).toBe(`${JSON.stringify(buildProjectConfig(d, git).config, null, 2)}\n`);
+  });
+
+  it("writes the plan's delivery as the delivery key, validated with the config schema", () => {
+    const delivery = {
+      platforms: ["linux" as const],
+      smoke: { command: "go run .", timeoutSeconds: 30, expectOutput: "ready" },
+      readme: { path: "README.md" },
+      builds: { linux: { command: "go build -o dist/app .", artifacts: ["dist/app"] } },
+    };
+    const parsed = JSON.parse(projectConfigBuilder.render(dir(), "acme/shop", delivery));
+    expect(parsed.delivery).toEqual(delivery);
+    expect(() => configSchema.parse(parsed)).not.toThrow();
+    expect(resolveDelivery(configSchema.parse(parsed)).smoke?.command).toBe("go run .");
   });
 });
 

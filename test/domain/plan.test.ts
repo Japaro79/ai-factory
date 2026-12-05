@@ -3,6 +3,15 @@ import { addVersion, approve, isPlatform, planId, renderPlanMarkdown, validatePl
 import { plan } from "./planFixture.ts";
 
 const now = new Date("2026-12-02T10:20:30.456Z");
+const delivery = {
+  platforms: ["windows", "linux"] as ("windows" | "linux")[],
+  smoke: { command: "npm start", timeoutSeconds: 30, expectOutput: "ready on \\d+" },
+  readme: { path: "README.md" },
+  builds: {
+    windows: { command: "npm run dist", artifacts: ["dist/app.exe", "dist/app.msi"] },
+    linux: { command: "npm run dist:linux", artifacts: ["dist/app.AppImage"] },
+  },
+};
 const draft = (): PlanRecord => ({ id: "x", idea: "shop", platform: "pc", status: "draft", versions: [{ version: 1, plan: plan(), request: "shop", createdAt: now.toISOString() }] });
 
 describe("plan domain rules", () => {
@@ -44,5 +53,108 @@ describe("plan domain rules", () => {
     const md = renderPlanMarkdown(draft(), 1);
     for (const part of ["# Plan x - v1", "Platform: pc", "TypeScript + Electron: One codebase", "- Catalog: Browse items", "- Item: id, title", "### p1. Skeleton", "- scaffold", "- scope"]) expect(md).toContain(part);
     expect(() => renderPlanMarkdown(draft(), 2)).toThrow("has no version 2");
+  });
+
+  it("renders a plan without delivery exactly as before, with no Delivery section", () => {
+    const expected = [
+      "# Plan x - v1",
+      "",
+      "Platform: pc",
+      "Created: 2026-12-02T10:20:30.456Z",
+      "Request: shop",
+      "",
+      "## Summary",
+      "",
+      "A shop app",
+      "",
+      "## Stack",
+      "",
+      "TypeScript + Electron: One codebase for desktop.",
+      "",
+      "## Features",
+      "",
+      "- Catalog: Browse items",
+      "",
+      "## Data",
+      "",
+      "- Item: id, title",
+      "",
+      "## Phases",
+      "",
+      "### p1. Skeleton",
+      "",
+      "Runs",
+      "",
+      "- scaffold",
+      "",
+      "## Risks",
+      "",
+      "- scope",
+      "",
+    ].join("\n");
+    expect(renderPlanMarkdown(draft(), 1)).toBe(expected);
+  });
+
+  it("renders the delivery proposal with every command in code formatting", () => {
+    const record = draft();
+    record.versions[0]!.plan = plan({ delivery });
+    const md = renderPlanMarkdown(record, 1);
+    const section = md.slice(md.indexOf("## Delivery"));
+    expect(section).toBe(
+      [
+        "## Delivery",
+        "",
+        "Platforms: windows, linux",
+        "Smoke: `npm start` (timeout 30s, expected output: `ready on \\d+`)",
+        "Builds:",
+        "- windows: `npm run dist` produces `dist/app.exe`, `dist/app.msi`",
+        "- linux: `npm run dist:linux` produces `dist/app.AppImage`",
+        "",
+      ].join("\n"),
+    );
+    expect(md.indexOf("## Risks")).toBeLessThan(md.indexOf("## Delivery"));
+  });
+
+  const withSmokeText = (over: object) => plan({ delivery: { ...delivery, smoke: { ...delivery.smoke, ...over } } });
+  const withBuildText = (command: string, artifacts: string[]) => plan({ delivery: { ...delivery, builds: { ...delivery.builds, windows: { command, artifacts } } } });
+
+  it.each(["echo safe\nrm -rf ~", "a\r\nb", "a\tb", "a\0b", "\u200b", "npm\u202Estart", "\ufeffnpm start", "a\u0085b"])(
+    "refuses a command with a control or invisible character: %j",
+    (value) => {
+      expect(() => validatePlan(withSmokeText({ command: value }))).toThrow(/Invalid plan: .*control or invisible character/);
+      expect(() => validatePlan(withBuildText(value, ["dist/a.exe"]))).toThrow(/Invalid plan: .*control or invisible character/);
+    },
+  );
+
+  it.each(["C:\\x", "\\\\server\\share", "..\\b", "a\\..\\..\\b", "a/..", "a\nb", " ", "~/x", "a\u200bb"])("refuses the artifact %j", (value) => {
+    expect(() => validatePlan(withBuildText("npm run dist", [value]))).toThrow(/Invalid plan: .*artifact/);
+  });
+
+  it("refuses an expected output with a newline, a readme path outside the repository and a build for an unlisted platform", () => {
+    expect(() => validatePlan(withSmokeText({ expectOutput: "a\nb" }))).toThrow(/Invalid plan: .*control or invisible character/);
+    for (const path of ["/README.md", "C:\\README.md", "../README.md", "a\\..\\README.md", "R\nEADME.md", " ", "~/README.md"]) {
+      expect(() => validatePlan(plan({ delivery: { ...delivery, readme: { path } } })), path).toThrow(/Invalid plan: .*readme/);
+    }
+    expect(() => validatePlan(plan({ delivery: { ...delivery, readme: { path: "docs/README.md" } } }))).not.toThrow();
+    expect(() => validatePlan(plan({ delivery: { ...delivery, platforms: ["windows"] } }))).toThrow('Invalid plan: the delivery has a build for "linux" but it is not in its platforms.');
+  });
+
+  it("shows a readme path that is not the default", () => {
+    const record = draft();
+    record.versions[0]!.plan = plan({ delivery: { ...delivery, readme: { path: "docs/RUN.md" } } });
+    expect(renderPlanMarkdown(record, 1)).toContain("Readme: `docs/RUN.md`\n");
+    record.versions[0]!.plan = plan({ delivery });
+    expect(renderPlanMarkdown(record, 1)).not.toContain("Readme:");
+  });
+
+  it("refuses a delivery with an empty command or an artifact outside the repository", () => {
+    expect(() => validatePlan(plan({ delivery }))).not.toThrow();
+    const withSmoke = (command: string) => plan({ delivery: { ...delivery, smoke: { command, timeoutSeconds: 30 } } });
+    const withBuild = (command: string, artifacts: string[]) => plan({ delivery: { ...delivery, builds: { windows: { command, artifacts } } } });
+    expect(() => validatePlan(withSmoke("  "))).toThrow("Invalid plan: the delivery smoke command is empty.");
+    expect(() => validatePlan(withBuild("", ["dist/a.exe"]))).toThrow('Invalid plan: the delivery build command for "windows" is empty.');
+    for (const bad of ["/etc/app", "C:\\app.exe", "\\\\share\\app.exe", "../out/app.exe", "dist/../../app.exe"]) {
+      expect(() => validatePlan(withBuild("npm run dist", [bad])), bad).toThrow(`Invalid plan: the delivery artifact "${bad}" for "windows" must be a path inside the repository.`);
+    }
   });
 });

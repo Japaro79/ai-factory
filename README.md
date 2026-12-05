@@ -108,7 +108,8 @@ Describe an app in plain text and say where it runs (`pc`, `mobile` or `both`). 
 planner proposes a justified stack, the screens and features, the data, the phases and the risks. Refine the plan in
 text until you approve it; every version is kept. The planner only picks a stack the factory can build (TypeScript +
 Node.js, TypeScript + Expo (React Native) or TypeScript + Electron), and `plan approve` refuses a version whose stack
-is any other, naming the stack and how to revise it.
+is any other, naming the stack and how to revise it. The plan also carries a delivery proposal (platforms, a smoke
+command, and a build command with its artifacts per platform) that you read, with the exact commands, before approving.
 
 ```
 factory plan new --platform <pc|mobile|both> --text "<idea>" [--dry-run] [--json]   propose plan v1
@@ -138,7 +139,7 @@ no AI call, it:
    a README and a `.gitignore`, because the factory never invents commands it cannot back);
 2. writes the docs: `README.md` (with run and test sections), every plan version in `docs/plan/v<N>.md`, one spec per
    phase in `docs/specs/phase-<id>.md`, and `.factory/app.json` (plan id, approved version, platform, stack);
-3. writes `.factory/project.json` (the same config `factory init` builds), runs `git init -b main`, makes one commit
+3. writes `.factory/project.json` (the same config `factory init` builds, plus the approved plan's delivery proposal as its `delivery` section when it has one), runs `git init -b main`, makes one commit
    (`chore: scaffold <name> from approved plan v<N>`) and registers the project (a stack without a template has no
    `project.json` and is not registered);
 4. unless `--dry-run`, creates a **private** GitHub repository with `gh repo create <owner/>name --private --source <dir> --push`
@@ -399,7 +400,7 @@ A platform without a build command is recorded as `skipped: no build command for
 }
 ```
 
-`expectOutput` is a regex: the smoke command may keep running, and succeeds once its output matches (then it is stopped). `platforms` accepts `windows`, `android`, `ios`, `linux`, `macos`, `web`. Stack defaults apply when `target.stack` is `flutter` (android: `flutter build apk --release`, windows: `flutter build windows --release`); an explicit build for a platform wins. A project without `delivery` behaves as before.
+`expectOutput` is a regex: the smoke command may keep running, and succeeds once its output matches (then it is stopped). `platforms` accepts `windows`, `android`, `ios`, `linux`, `macos`, `web`. Stack defaults apply when `target.stack` is `flutter` (android: `flutter build apk --release`, windows: `flutter build windows --release`); an explicit build for a platform wins. A project without `delivery` behaves as before. An app created from a plan already has this section when the plan you approved proposed one; edit it by hand in `.factory/project.json` whenever a command or an artifact changes.
 
 ## Project config
 
