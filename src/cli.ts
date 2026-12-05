@@ -15,7 +15,7 @@ import { runTask, type FactoryDeps, type FactorySettings } from "./application/r
 import { loadConfig, ProviderSettingsRefused } from "./config.ts";
 import { startDashboard } from "./dashboard/server.ts";
 
-const USAGE = `AI Factory v0
+const usageText = (version: string | undefined): string => `AI Factory${version ? ` v${version}` : ""}
 
 Usage:
   factory --version | -v                      Print the installed factory version.
@@ -170,10 +170,14 @@ async function main(): Promise<number> {
     console.error("--version and -v must be the only argument; nothing was run.");
     return 1;
   }
-  if (values.version) {
+  // The same read for --version and the usage header: package.json of the installed factory.
+  const installedVersion = async (): Promise<string | undefined> => {
     const { readFactoryVersion } = await import("./harness/doctor.ts");
     const { HARNESS_DIR } = await import("./harness/rules.ts");
-    const version = await readFactoryVersion(resolve(HARNESS_DIR, ".."));
+    return readFactoryVersion(resolve(HARNESS_DIR, ".."));
+  };
+  if (values.version) {
+    const version = await installedVersion();
     if (!version) {
       console.error("Cannot read the version from package.json.");
       return 1;
@@ -182,7 +186,7 @@ async function main(): Promise<number> {
     return 0;
   }
   if (values.help || !command) {
-    console.log(USAGE);
+    console.log(usageText(await installedVersion()));
     return command ? 0 : 1;
   }
 
@@ -601,7 +605,7 @@ async function main(): Promise<number> {
     return withPollLock(() => pollOnce(deps, settings, config.intake.label));
   }
 
-  console.error(`Unknown command "${command}".\n\n${USAGE}`);
+  console.error(`Unknown command "${command}".\n\n${usageText(await installedVersion())}`);
   return 1;
 }
 
