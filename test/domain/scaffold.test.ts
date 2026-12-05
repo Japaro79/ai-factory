@@ -41,6 +41,36 @@ describe("scaffoldFor", () => {
     expect(node.configurable).toBe(true);
   });
 
+  it("makes the Electron main process print '<name> ready' once its first window has loaded", async () => {
+    const main = scaffoldFor(approved("TypeScript + Electron"), "acme-shop").files.find((f) => f.path === "src/main.cjs")!.content;
+    const lines: string[] = [];
+    let finishLoad!: () => void;
+    const loaded = new Promise<void>((resolve) => (finishLoad = resolve));
+    const electron = {
+      app: { whenReady: () => Promise.resolve(), on: () => undefined, quit: () => undefined },
+      BrowserWindow: class {
+        loadFile() {
+          return loaded;
+        }
+      },
+    };
+    const fakeRequire = (id: string) => (id === "electron" ? electron : require(id));
+    new Function("require", "__dirname", "console", main)(fakeRequire, "/app/src", { log: (line: string) => lines.push(line) });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(lines).toEqual([]); // nothing before the page has loaded
+    finishLoad();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(lines).toEqual(["acme-shop ready"]);
+  });
+
+  it("leaves the node and expo entry files without the ready line", () => {
+    for (const stack of ["TypeScript on Node.js", "TypeScript + Expo (React Native)"]) {
+      for (const f of scaffoldFor(approved(stack), "acme-shop").files) {
+        if (f.path.startsWith("src/") || f.path === "App.tsx") expect(f.content).not.toContain("ready");
+      }
+    }
+  });
+
   it("falls back to README and .gitignore only for an unknown stack, inventing no commands", () => {
     const s = scaffoldFor(approved("Go + Fyne"), "acme-shop");
     expect(s.template).toBe("generic");

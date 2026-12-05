@@ -137,7 +137,9 @@ plan is not approved, the name is invalid or `<parent>/<name>` exists and is not
 no AI call, it:
 
 1. writes the scaffold for the plan's stack (TypeScript/Node, Expo/React Native or Electron; any other stack gets only
-   a README and a `.gitignore`, because the factory never invents commands it cannot back);
+   a README and a `.gitignore`, because the factory never invents commands it cannot back). The Electron `src/main.cjs`
+   prints `<name> ready` to stdout once its first window has loaded, so a delivery smoke can be
+   `{ "command": "npm start", "timeoutSeconds": 60, "expectOutput": "<name> ready" }`;
 2. writes the docs: `README.md` (with run and test sections), every plan version in `docs/plan/v<N>.md`, one spec per
    phase in `docs/specs/phase-<id>.md`, and `.factory/app.json` (plan id, approved version, platform, stack);
 3. writes `.factory/project.json` (the same config `factory init` builds, plus the approved plan's delivery proposal as its `delivery` section when it has one), runs `git init -b main`, makes one commit
@@ -510,10 +512,11 @@ A release is a `v<version>` tag, a GitHub release with notes grouped by type, an
    fixed. The plan now carries the delivery proposal that `factory create` writes into the project
    ([#146](https://github.com/Japaro79/ai-factory/issues/146), [#150](https://github.com/Japaro79/ai-factory/issues/150)),
    and `factory deliver` was run on an app made with `factory create` (Electron, Windows): tests, smoke check, README,
-   build and artifact check behaved as documented. Known limits of that test:
+   build and artifact check behaved as documented. The Electron scaffold had no honest smoke command; it now prints
+   `<name> ready` once its window has loaded ([#154](https://github.com/Japaro79/ai-factory/issues/154)). Known limits
+   of that test:
    - the delivery section was written by hand, because an offline plan (`--dry-run`) proposes none; a delivery proposed
      by the real planner has not been run;
-   - the Electron scaffold prints nothing when it starts, so it has no honest smoke command until a phase adds one;
    - the first app's overlay window and installer were not tried by hand.
 8. **npm**: publish `@japaro79/ai-factory` to the registry. The package is verified with `npm pack` and an isolated
    global install; publishing is the owner's step ([#37](https://github.com/Japaro79/ai-factory/issues/37)).
