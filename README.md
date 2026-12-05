@@ -15,8 +15,9 @@ with the right checks and risk rules. A live local dashboard shows every run of 
 > **Status.** The issue/text pipeline, the global technical memory and the session memory for agents are working. Building
 > new apps from an idea (plan → approve → create → build by phases) has had its first real test: from a real idea, the
 > real planner, a private repository and real phase runs produced a Windows desktop app whose three phases were built,
-> reviewed and merged. The app starts, packages and passes its tests; its features were not tried by hand and the
-> delivery step was not run on it. See [Roadmap](#roadmap).
+> reviewed and merged. The app starts, packages and passes its tests, and its text recognition and local translation
+> were checked by code; its overlay window and its installer were not tried by hand. The delivery step was run on an
+> app made with `factory create`, not on that one. See [Roadmap](#roadmap).
 
 ## How it works
 
@@ -504,10 +505,16 @@ A release is a `v<version>` tag, a GitHub release with notes grouped by type, an
 4. ~~**Phase runner**~~: done, see [Build the phases](#build-the-phases).
 5. ~~**Factory app**~~: done, see [Dashboard and panel](#dashboard-and-panel).
 6. ~~**Delivery**~~: done, see [Deliver an app](#deliver-an-app).
-7. **First real app end to end**: from a real idea to a working app with the real planner, a private repo and real
-   phase runs, not only fakes and dry runs. The first real test built, reviewed and merged the three phases of a
-   Windows desktop app, and fixed the factory defects it found on the way. Still open: trying the app's features by
-   hand, its installer, and the delivery step on a real app.
+7. ~~**First real app end to end**~~: done. From a real idea, the real planner, a private repo and real phase runs
+   built, reviewed and merged the three phases of a Windows desktop app, and the factory defects found on the way were
+   fixed. The plan now carries the delivery proposal that `factory create` writes into the project
+   ([#146](https://github.com/Japaro79/ai-factory/issues/146), [#150](https://github.com/Japaro79/ai-factory/issues/150)),
+   and `factory deliver` was run on an app made with `factory create` (Electron, Windows): tests, smoke check, README,
+   build and artifact check behaved as documented. Known limits of that test:
+   - the delivery section was written by hand, because an offline plan (`--dry-run`) proposes none; a delivery proposed
+     by the real planner has not been run;
+   - the Electron scaffold prints nothing when it starts, so it has no honest smoke command until a phase adds one;
+   - the first app's overlay window and installer were not tried by hand.
 8. **npm**: publish `@japaro79/ai-factory` to the registry. The package is verified with `npm pack` and an isolated
    global install; publishing is the owner's step ([#37](https://github.com/Japaro79/ai-factory/issues/37)).
 
