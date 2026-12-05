@@ -3,6 +3,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
+import { DEFAULT_README_PATH, DEFAULT_SMOKE_TIMEOUT_SECONDS } from "../domain/delivery.ts";
 import { HUMAN_DECISIONS } from "../domain/phases.ts";
 import { PLATFORMS } from "../domain/plan.ts";
 import type { PanelActions } from "./actions.ts";
@@ -188,7 +189,7 @@ export function startDashboard(sources: () => Promise<RunSource[]>, port: number
       const path = new URL(req.url ?? "/", "http://127.0.0.1").pathname;
       if (req.method === "GET" && path === "/api/runs") return send(res, 200, await loadRuns(await sources()));
       if (req.method === "GET" && (path === "/" || path === "/index.html")) {
-        const page = (await readFile(PAGE, "utf8")).replace("<head>", `<head>\n<meta name="factory-token" content="${token}">`);
+        const page = (await readFile(PAGE, "utf8")).replace("<head>", `<head>\n<meta name="factory-token" content="${token}">\n<meta name="factory-smoke-timeout" content="${DEFAULT_SMOKE_TIMEOUT_SECONDS}">\n<meta name="factory-readme-path" content="${DEFAULT_README_PATH}">`);
         res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
         res.end(page);
         return;

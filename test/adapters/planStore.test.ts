@@ -102,4 +102,17 @@ describe("OfflinePlanner", () => {
     expect(current.phases[0]!.tasks).toEqual(["scaffold"]);
     expect([r.costUsd, r.model]).toEqual([0, "offline"]);
   });
+
+  it("keeps the delivery of the plan it revises", async () => {
+    const delivery = {
+      platforms: ["windows" as const],
+      smoke: { command: "npm start", timeoutSeconds: 30, expectOutput: "ready" },
+      readme: { path: "docs/RUN.md" },
+      builds: { windows: { command: "npm run dist", artifacts: ["dist/app.exe"] } },
+    };
+    const current = plan({ delivery });
+    const r = await new OfflinePlanner().revise({ current, feedback: "add login" });
+    expect(r.output.delivery).toEqual(delivery);
+    expect(r.output.phases[0]!.tasks).toEqual(["scaffold", "Feedback: add login"]);
+  });
 });

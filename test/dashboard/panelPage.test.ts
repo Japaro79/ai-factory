@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { startDashboard } from "../../src/dashboard/server.ts";
+import { DEFAULT_README_PATH, DEFAULT_SMOKE_TIMEOUT_SECONDS } from "../../src/domain/delivery.ts";
 
 const TOKEN = "p".repeat(64);
 let stop: AbortController;
@@ -182,6 +183,48 @@ describe("panel page", () => {
     expect(script).toContain('"/advice", draft ? { draft } : {}');
     expect(script).toContain('"Preparando el consejo…"');
     expect(script).toContain("delete picks[key]");
+  });
+
+  it("carries the delivery defaults from the schema constants in two metas", () => {
+    expect(html).toContain(`<meta name="factory-smoke-timeout" content="${DEFAULT_SMOKE_TIMEOUT_SECONDS}">`);
+    expect(html).toContain(`<meta name="factory-readme-path" content="${DEFAULT_README_PATH}">`);
+    expect(html).toContain(`<meta name="factory-token" content="${TOKEN}">`);
+  });
+
+  it("shows the delivery proposal as plain text lines, with the defaults taken from the page", () => {
+    const script = /<script id="panel-script">([\s\S]*?)<\/script>/.exec(html)?.[1] ?? "";
+    const fn = /function deliveryLines\([\s\S]*?\r?\n  \}\r?\n/.exec(script)?.[0] ?? "";
+    expect(fn).not.toBe("");
+    expect(fn).not.toMatch(/innerHTML|outerHTML|insertAdjacentHTML/);
+    const deliveryLines = new Function(`${fn}; return deliveryLines;`)() as (d: unknown, defaults: { timeoutSeconds: number; readmePath: string }) => string[];
+    const defaults = { timeoutSeconds: 60, readmePath: "README.md" };
+    expect(
+      deliveryLines(
+        {
+          platforms: ["windows", "linux"],
+          smoke: { command: "npm start", timeoutSeconds: 30, expectOutput: "ready on \\d+" },
+          readme: { path: "docs/RUN.md" },
+          builds: { windows: { command: "npm run dist", artifacts: ["dist/app.exe", "dist/app.msi"] }, linux: { command: "npm run dist:linux", artifacts: ["dist/app.AppImage"] } },
+        },
+        defaults,
+      ),
+    ).toEqual([
+      "Plataformas: windows, linux",
+      "Prueba de arranque: npm start (límite 30 s, salida esperada: ready on \\d+)",
+      "README: docs/RUN.md",
+      "Compilación windows: npm run dist → dist/app.exe, dist/app.msi",
+      "Compilación linux: npm run dist:linux → dist/app.AppImage",
+    ]);
+    expect(deliveryLines({}, defaults)).toEqual(["Plataformas: ninguna", "Prueba de arranque: ninguna"]);
+    expect(deliveryLines({ platforms: [], smoke: { command: "npm start" }, readme: { path: "README.md" }, builds: {} }, { timeoutSeconds: 45, readmePath: "README.md" })).toEqual([
+      "Plataformas: ninguna",
+      "Prueba de arranque: npm start (límite 45 s)",
+    ]);
+    expect(deliveryLines({ readme: { path: "OTHER.md" } }, { timeoutSeconds: 60, readmePath: "OTHER.md" })).toEqual(["Plataformas: ninguna", "Prueba de arranque: ninguna"]);
+    expect(script).toMatch(/el\("h3", "Entrega"\), list\(deliveryLines\(p\.delivery, DELIVERY_DEFAULTS\)\)/);
+    // The defaults come only from the metas the server injects, never from a literal in the page.
+    expect(script).toContain(`document.querySelector('meta[name="factory-smoke-timeout"]')`);
+    expect(script).toContain(`document.querySelector('meta[name="factory-readme-path"]')`);
   });
 
   it("keeps the panel script valid JavaScript", () => {
