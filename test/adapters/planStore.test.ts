@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { JsonPlanStore } from "../../src/adapters/planStore.ts";
 import { OfflinePlanner } from "../../src/adapters/offlinePlanner.ts";
-import { addVersion, type PlanRecord } from "../../src/domain/plan.ts";
+import { addVersion, validatePlan, type PlanRecord } from "../../src/domain/plan.ts";
 import { plan } from "../domain/planFixture.ts";
 
 let root: string;
@@ -45,6 +45,25 @@ describe("JsonPlanStore", () => {
     await expect(store.save({ ...record(), id: "a/b" })).rejects.toThrow("Invalid plan id");
   });
 
+  it("keeps the delivery proposal of a version through save and load, and still loads a plan stored without one", async () => {
+    const store = new JsonPlanStore(root);
+    const delivery = {
+      platforms: ["windows" as const],
+      smoke: { command: "npm start", timeoutSeconds: 20, expectOutput: "ready" },
+      readme: { path: "README.md" },
+      builds: { windows: { command: "npm run dist", artifacts: ["dist/app.exe"] } },
+    };
+    const withDelivery = addVersion({ id: "d-1", idea: "shop", platform: "pc", status: "draft", versions: [] }, plan({ delivery }), "shop", at);
+    await store.save(withDelivery);
+    expect(await store.load("d-1")).toEqual(withDelivery);
+    expect(await readFile(join(root, "d-1", "v1.md"), "utf8")).toContain("`npm run dist`");
+
+    await store.save(record());
+    const loaded = await store.load("p-1");
+    expect(loaded).toEqual(record());
+    expect("delivery" in loaded!.versions[0]!.plan).toBe(false);
+  });
+
   it("gives a clear error for a malformed plan.json", async () => {
     const store = new JsonPlanStore(root);
     await store.save(record());
@@ -64,6 +83,15 @@ describe("OfflinePlanner", () => {
     expect(a.output.stack.name).toBe("TypeScript + Electron");
     expect((await planner.propose({ idea: "x", platform: "mobile" })).output.stack.name).toBe("TypeScript + Expo (React Native)");
     expect((await planner.propose({ idea: "x", platform: "both" })).output.stack.name).toBe("TypeScript + Expo with web/desktop target");
+  });
+
+  it("proposes no delivery for its templates: none has a smoke command it can honestly back", async () => {
+    const planner = new OfflinePlanner();
+    for (const platform of ["pc", "mobile", "both"] as const) {
+      const proposed = (await planner.propose({ idea: "x", platform })).output;
+      expect("delivery" in proposed, platform).toBe(false);
+      expect(() => validatePlan(proposed, platform)).not.toThrow();
+    }
   });
 
   it("revises by appending the feedback as a task of the last phase, without touching the input", async () => {

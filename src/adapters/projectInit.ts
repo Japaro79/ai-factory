@@ -1,7 +1,8 @@
 import { existsSync, readFileSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import type { FactoryConfig } from "../config.ts";
+import type { ProjectConfigBuilder } from "../application/ports.ts";
+import { deliverySchema, type FactoryConfig } from "../config.ts";
 import { exec } from "./shell.ts";
 
 /** Per-project factory config, relative to the repository root. Its `repoPath` ".." points back at the repo. */
@@ -167,7 +168,14 @@ export async function initProject(
   return { path, created: true, stack };
 }
 
-/** `.factory/project.json` for a freshly scaffolded project: the same builder `factory init` uses; `delivery` stays absent. */
-export const projectConfigBuilder: { render(dir: string, githubRepo: string): string } = {
-  render: (dir, githubRepo) => `${JSON.stringify(buildProjectConfig(dir, { githubRepo, baseBranch: "main" }).config, null, 2)}\n`,
+/**
+ * `.factory/project.json` for a freshly scaffolded project: the same builder `factory init` uses. `delivery` is absent
+ * unless the approved plan proposed one; then it is written as the `delivery` key, validated with the config's schema.
+ */
+export const projectConfigBuilder: ProjectConfigBuilder = {
+  render: (dir, githubRepo, delivery) => {
+    const { config } = buildProjectConfig(dir, { githubRepo, baseBranch: "main" });
+    const full: FactoryConfig = delivery ? { ...config, delivery: deliverySchema.parse(delivery) } : config;
+    return `${JSON.stringify(full, null, 2)}\n`;
+  },
 };

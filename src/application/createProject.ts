@@ -1,4 +1,5 @@
 import { join } from "node:path";
+import { findVersion } from "../domain/plan.ts";
 import { scaffoldFor, validateProjectName } from "../domain/scaffold.ts";
 import { loadPlan } from "./planSession.ts";
 import type { AuditLog, GitRepo, PlanStore, ProjectCatalog, ProjectConfigBuilder, ProjectFiles, RepoHost } from "./ports.ts";
@@ -69,7 +70,7 @@ export async function createProject(input: CreateInput, deps: CreateDeps): Promi
   }
   if (scaffold.configurable) {
     const githubRepo = `${owner}/${input.name}`;
-    await deps.files.write(dir, PROJECT_JSON, deps.config.render(dir, githubRepo));
+    await deps.files.write(dir, PROJECT_JSON, deps.config.render(dir, githubRepo, findVersion(record, record.approvedVersion!)?.plan.delivery));
     written.push(PROJECT_JSON);
   }
   await deps.git.init(dir, "main");

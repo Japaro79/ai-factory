@@ -27,6 +27,22 @@ describe("ClaudePlanner", () => {
     expect(seen[1]!.prompt).toContain("add login");
   });
 
+  it("asks for a delivery proposal in the prompt and accepts one in the schema it gives the agent", async () => {
+    const prompts: string[] = [];
+    const planner = new ClaudePlanner(settings, async (opts) => (prompts.push(opts.prompt), { output: plan(), costUsd: 0, model: "m" }));
+    await planner.propose({ idea: "a shop", platform: "pc", lessons: [] });
+    await planner.revise({ idea: "a shop", platform: "pc", current: plan(), feedback: "add login", history: [], lessons: [] });
+    expect(prompts).toHaveLength(2);
+    for (const prompt of prompts) {
+      for (const part of ["- delivery:", "smoke", "expectOutput", "artifacts", "relative to the repository root", "stack's own tooling", "nothing destructive", "owner will read"]) {
+        expect(prompt, part).toContain(part);
+      }
+      expect(prompt).toContain("stack.name must be exactly one of the names above");
+    }
+    expect(planSchema.shape.delivery.safeParse(undefined).success).toBe(true);
+    expect(planSchema.shape.delivery.safeParse({ smoke: { command: "npm start" }, builds: { web: { command: "npm run build", artifacts: ["dist/index.html"] } } }).success).toBe(true);
+  });
+
   it("removes the temp folder and rethrows when the agent fails", async () => {
     let cwd = "";
     const planner = new ClaudePlanner(settings, async (opts) => {

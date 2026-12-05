@@ -706,6 +706,16 @@ setInterval(poll, 2000);
       list(p.features.map((f) => f.name + (f.description ? ": " + f.description : ""))), el("h3", "Datos"),
       list(p.data.map((d) => d.name + " (" + d.fields.join(", ") + ")")), el("h3", "Fases"),
       list(p.phases.map((f) => f.id + " · " + f.title + (f.goal ? ": " + f.goal : ""))), el("h3", "Riesgos"), list(p.risks));
+    // The delivery proposal: the exact commands the owner approves with the plan (shown as text, never run here).
+    if (p.delivery) {
+      const d = p.delivery, builds = Object.entries(d.builds || {});
+      body.append(el("h3", "Entrega"), list([
+        "Plataformas: " + ((d.platforms || []).join(", ") || "ninguna"),
+        d.smoke ? "Prueba de arranque: " + d.smoke.command + " (límite " + (d.smoke.timeoutSeconds ?? 60) + " s" + (d.smoke.expectOutput ? ", salida esperada: " + d.smoke.expectOutput : "") + ")" : "Prueba de arranque: ninguna",
+        ...(d.readme && d.readme.path !== "README.md" ? ["README: " + d.readme.path] : []),
+        ...builds.map(([plat, b]) => "Compilación " + plat + ": " + b.command + " → " + b.artifacts.join(", ")),
+      ]));
+    }
   }
   /* Build the app: form, remembered folder and owner, and the progress the create command records. */
   const STEPS = {
