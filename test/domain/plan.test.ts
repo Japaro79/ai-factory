@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { addVersion, approve, isPlatform, planId, renderPlanMarkdown, validatePlan, type PlanRecord } from "../../src/domain/plan.ts";
+import { DEFAULT_README_PATH, DEFAULT_SMOKE_TIMEOUT_SECONDS } from "../../src/domain/delivery.ts";
 import { plan } from "./planFixture.ts";
 
 const now = new Date("2026-12-02T10:20:30.456Z");
@@ -145,6 +146,52 @@ describe("plan domain rules", () => {
     expect(renderPlanMarkdown(record, 1)).toContain("Readme: `docs/RUN.md`\n");
     record.versions[0]!.plan = plan({ delivery });
     expect(renderPlanMarkdown(record, 1)).not.toContain("Readme:");
+  });
+
+  it.each(["\u00a0", "\u2028", "\u2029", "\u3164", "\u2800"])("refuses the space-like character %j in every delivery text field", (ch) => {
+    const hidden = /Invalid plan: .*control or invisible character/;
+    expect(() => validatePlan(withSmokeText({ command: `npm${ch}start` }))).toThrow(hidden);
+    expect(() => validatePlan(withSmokeText({ expectOutput: `ready${ch}on` }))).toThrow(hidden);
+    expect(() => validatePlan(plan({ delivery: { ...delivery, readme: { path: `docs${ch}RUN.md` } } }))).toThrow(hidden);
+    expect(() => validatePlan(withBuildText(`npm${ch}run dist`, ["dist/a.exe"]))).toThrow(hidden);
+    expect(() => validatePlan(withBuildText("npm run dist", [`dist/a${ch}.exe`]))).toThrow(/Invalid plan: .*artifact/);
+  });
+
+  it("still accepts a plain space in commands, patterns and paths", () => {
+    expect(() => validatePlan(plan({ delivery }))).not.toThrow();
+    expect(() => validatePlan(withBuildText("npm run dist", ["dist/my app.exe"]))).not.toThrow();
+  });
+
+  it.each(["\u1680", "\u2000", "\u202f", "\u205f", "\u3000", "\u115f", "\u1160", "\uffa0", "\u034f", "\ufe0f", "\u{E0100}"])(
+    "refuses any other space or invisible character: %j",
+    (ch) => {
+      expect(() => validatePlan(withSmokeText({ command: `npm${ch}start` }))).toThrow(/Invalid plan: .*control or invisible character/);
+    },
+  );
+
+  it.each([`echo "a 'b'" | grep x && dir > out.txt`, "C:\\Tools\\app.exe --flag", "npm run año", "启动 应用"])("accepts the ordinary command %j", (command) => {
+    expect(() => validatePlan(withSmokeText({ command }))).not.toThrow();
+  });
+
+  it.each(["*", "(?i)x", "a{2,1}"])("refuses the expected output %j, which deliver could not compile", (expectOutput) => {
+    expect(() => validatePlan(withSmokeText({ expectOutput }))).toThrow(/Invalid plan: the delivery smoke expected output is not a valid regular expression/);
+  });
+
+  it.each(["\\-", "a{", "\\k<n>"])("accepts the expected output %j, which deliver compiles without flags", (expectOutput) => {
+    expect(() => validatePlan(withSmokeText({ expectOutput }))).not.toThrow();
+  });
+
+  it.each(["ready (", "[a-"])("refuses an expected output that is not a valid regular expression: %j", (expectOutput) => {
+    expect(() => validatePlan(withSmokeText({ expectOutput }))).toThrow(/Invalid plan: the delivery smoke expected output is not a valid regular expression/);
+    expect(() => validatePlan(withSmokeText({ expectOutput: "ready on \\d+" }))).not.toThrow();
+  });
+
+  it("renders the schema defaults when the smoke timeout is absent and hides the default readme path", () => {
+    const record = draft();
+    record.versions[0]!.plan = plan({ delivery: { ...delivery, smoke: { command: "npm start" } as unknown as typeof delivery.smoke, readme: { path: DEFAULT_README_PATH } } });
+    const md = renderPlanMarkdown(record, 1);
+    expect(md).toContain(`Smoke: \`npm start\` (timeout ${DEFAULT_SMOKE_TIMEOUT_SECONDS}s)`);
+    expect(md).not.toContain("Readme:");
   });
 
   it("refuses a delivery with an empty command or an artifact outside the repository", () => {

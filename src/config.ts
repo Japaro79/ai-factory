@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { isAbsolute, resolve } from "node:path";
 import { z } from "zod";
-import { mergeBuilds, PLATFORMS, type DeliveryConfig } from "./domain/delivery.ts";
+import { DEFAULT_README_PATH, DEFAULT_SMOKE_TIMEOUT_SECONDS, mergeBuilds, PLATFORMS, type DeliveryConfig } from "./domain/delivery.ts";
 
 const effort = z.enum(["low", "medium", "high", "xhigh", "max"]);
 
@@ -49,12 +49,12 @@ export const deliverySchema = z.object({
   smoke: z
     .object({
       command: z.string().min(1),
-      timeoutSeconds: z.number().positive().default(60),
+      timeoutSeconds: z.number().positive().default(DEFAULT_SMOKE_TIMEOUT_SECONDS),
       /** Regex; when set the command may keep running: success once its output matches, then it is stopped. */
       expectOutput: z.string().optional(),
     })
     .optional(),
-  readme: z.object({ path: z.string().default("README.md") }).default({ path: "README.md" }),
+  readme: z.object({ path: z.string().default(DEFAULT_README_PATH) }).default({ path: DEFAULT_README_PATH }),
   builds: z.partialRecord(z.enum(PLATFORMS), buildSpec).default({}),
 });
 

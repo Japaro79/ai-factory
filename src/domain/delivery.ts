@@ -3,6 +3,10 @@
 export const PLATFORMS = ["windows", "android", "ios", "linux", "macos", "web"] as const;
 export type Platform = (typeof PLATFORMS)[number];
 
+/** The one source of the delivery defaults: the config schema, the plan renderer and the panel page all use these. */
+export const DEFAULT_SMOKE_TIMEOUT_SECONDS = 60;
+export const DEFAULT_README_PATH = "README.md";
+
 export interface BuildSpec {
   command: string;
   /** Paths relative to the repository that must exist after the build. */

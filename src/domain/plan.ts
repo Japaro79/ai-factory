@@ -1,6 +1,6 @@
 /** An app plan: pure types and the rules that keep it consistent. No I/O; the planner and the store are ports. */
 
-import type { DeliveryInput, Platform as DeliveryPlatform } from "./delivery.ts";
+import { DEFAULT_README_PATH, DEFAULT_SMOKE_TIMEOUT_SECONDS, type DeliveryInput, type Platform as DeliveryPlatform } from "./delivery.ts";
 
 export const PLATFORMS = ["pc", "mobile", "both"] as const;
 export type Platform = (typeof PLATFORMS)[number];
@@ -70,8 +70,12 @@ export function validatePlan(plan: Plan, platform?: Platform): void {
 /** An artifact must stay inside the repository: relative, with no drive, no leading slash and no `..` segment. */
 const insideRepository = (path: string) => path.trim() !== "" && !/^([\\/~]|[A-Za-z]:)/.test(path) && !path.split(/[\\/]/).includes("..");
 
-/** Control (C0, C1, CR, LF, TAB, NUL) and format characters (zero width, bidi overrides, BOM): what is shown must be what runs. */
-const HIDDEN = /[\p{Cc}\p{Cf}]/u;
+/**
+ * Control (C0, C1, CR, LF, TAB, NUL) and format characters (zero width, bidi overrides, BOM), every separator but the plain space
+ * (no-break and other spaces, line and paragraph separators), default-ignorable characters (Hangul fillers) and the Braille blank:
+ * what is shown must be what runs.
+ */
+const HIDDEN = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\u2800]|(?! )\p{Zs}/u;
 
 /** Refuses text a reader could see differently from what runs. The one check for every delivery command, pattern and path. */
 function plainText(text: string, what: string): void {
@@ -83,6 +87,13 @@ function validateDelivery(delivery: DeliveryInput): void {
     plainText(delivery.smoke.command, "smoke command");
     if (delivery.smoke.command.trim() === "") throw new Error("Invalid plan: the delivery smoke command is empty.");
     plainText(delivery.smoke.expectOutput ?? "", "smoke expected output");
+    if (delivery.smoke.expectOutput) {
+      try {
+        new RegExp(delivery.smoke.expectOutput);
+      } catch (error) {
+        throw new Error(`Invalid plan: the delivery smoke expected output is not a valid regular expression: ${(error as Error).message}`);
+      }
+    }
   }
   if (delivery.readme) {
     plainText(delivery.readme.path, "readme path");
@@ -177,9 +188,9 @@ function code(text: string): string {
 function deliverySection(d: DeliveryInput): string[] {
   const { smoke } = d;
   const smokeLine = smoke
-    ? `Smoke: ${code(smoke.command)} (timeout ${smoke.timeoutSeconds ?? 60}s${smoke.expectOutput ? `, expected output: ${code(smoke.expectOutput)}` : ""})`
+    ? `Smoke: ${code(smoke.command)} (timeout ${smoke.timeoutSeconds ?? DEFAULT_SMOKE_TIMEOUT_SECONDS}s${smoke.expectOutput ? `, expected output: ${code(smoke.expectOutput)}` : ""})`
     : "Smoke: none";
   const builds = Object.entries(d.builds ?? {}).map(([platform, b]) => `- ${platform}: ${code(b.command)} produces ${b.artifacts.map(code).join(", ")}`);
-  const readme = d.readme && d.readme.path !== "README.md" ? [`Readme: ${code(d.readme.path)}`] : [];
+  const readme = d.readme && d.readme.path !== DEFAULT_README_PATH ? [`Readme: ${code(d.readme.path)}`] : [];
   return ["## Delivery", "", `Platforms: ${d.platforms?.length ? d.platforms.join(", ") : "none"}`, smokeLine, ...readme, "Builds:", ...(builds.length ? builds : ["- none"]), ""];
 }
