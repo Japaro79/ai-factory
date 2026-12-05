@@ -1,7 +1,11 @@
 # AI Factory
 
-An AI software factory you run on your own machine. Work goes in as a GitHub issue or a plain-text request; a
-reviewed pull request comes out. Nobody chats with the code in between: you write the request and you review the PR.
+AI Factory installs a way of working into the coding agent you already use (Claude Code, Codex, OpenCode or
+Antigravity): rules, skills, subagents, Checkpoint reviews and shared memory. Your agent does the thinking.
+
+The issue factory is the one component that runs its own AI, unattended, on your own machine. Work goes in as a GitHub
+issue or a plain-text request; a reviewed pull request comes out. Nobody chats with the code in between: you write the
+request and you review the PR.
 
 ```
 request ─► worktree ─► spec ─► build (TDD) ─► checks ─► 4 reviewers ─► approval ─► risk gate ─► pull request
@@ -11,6 +15,13 @@ request ─► worktree ─► spec ─► build (TDD) ─► checks ─► 4 re
 
 It works on any repository: it detects the stack (Node, Flutter, Go, Rust, Python) and writes a per-project config
 with the right checks and risk rules. A live local dashboard shows every run of every project.
+
+To start, install it and set up your agents (see [Install](#install) for pnpm, bun, npx and a clone):
+
+```bash
+npm i -g @japaro79/ai-factory
+factory setup install --dry-run    # see what it would change, then run it without --dry-run
+```
 
 > **Status.** The issue/text pipeline, the global technical memory and the session memory for agents are working. Building
 > new apps from an idea (plan → approve → create → build by phases) has had its first real test: from a real idea, the
@@ -316,9 +327,9 @@ where the last one stopped:
 
 ## Agent harness
 
-The factory also sets up the coding agents you work with by hand (Claude Code, Codex, OpenCode and Antigravity) so they
-follow the same way of working: short evidence-first answers, the **Build Flow** workflow, delegation only for a named
-reason, **Checkpoint** reviews of high-risk changes, **Crossfire** dual reviews on request, shared skills and subagents,
+This is the core of AI Factory. It sets up the coding agents you work with by hand (Claude Code, Codex, OpenCode and
+Antigravity) so they follow the same way of working: short evidence-first answers, the **Build Flow** workflow,
+delegation only for a named reason, **Checkpoint** reviews of high-risk changes, **Crossfire** dual reviews on request, shared skills and subagents,
 and the shared memory.
 
 ```bash
