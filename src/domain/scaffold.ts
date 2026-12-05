@@ -107,7 +107,7 @@ const TEMPLATES: Record<Exclude<Scaffold["template"], "generic">, Template> = {
       { path: "tsconfig.json", content: json(TSCONFIG) },
       {
         path: "src/main.cjs",
-        content: `const { app, BrowserWindow } = require("electron");\nconst path = require("node:path");\n\napp.whenReady().then(() => {\n  const win = new BrowserWindow({ width: 900, height: 600 });\n  win.loadFile(path.join(__dirname, "index.html"));\n});\n\napp.on("window-all-closed", () => app.quit());\n`,
+        content: `const { app, BrowserWindow } = require("electron");\nconst path = require("node:path");\n\napp.whenReady().then(() => {\n  const win = new BrowserWindow({ width: 900, height: 600 });\n  win.loadFile(path.join(__dirname, "index.html")).then(() => console.log(${JSON.stringify(`${name} ready`)}));\n});\n\napp.on("window-all-closed", () => app.quit());\n`,
       },
       { path: "src/index.html", content: `<!doctype html>\n<html>\n  <head><meta charset="utf-8" /><title>${name}</title></head>\n  <body><h1>${name}</h1></body>\n</html>\n` },
       { path: "src/index.ts", content: INDEX_TS(name) },
