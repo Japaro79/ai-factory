@@ -140,6 +140,20 @@ describe("localActions", () => {
     expect(spawned).toEqual([["phases", "run", "--project", "acme"]]);
   });
 
+  it("shows a waiting phase's pull request with the commit that was reviewed, and refuses a phase without one", async () => {
+    const read: string[] = [];
+    const pr = { url: "https://github.com/acme/app/pull/1", title: "t", state: "OPEN", body: "b", headSha: "def5678", additions: 1, deletions: 0, files: [], diff: "", diffTruncated: false };
+    const a = localActions({ ...depsOf(), prReader: { read: async (url) => (read.push(url), pr) } });
+    const waiting = { id: "phase-1", title: "Base", status: "waiting-human" as const, prUrl: pr.url, headSha: "abc1234", updatedAt: "2026-11-20T10:00:00Z" };
+    const next = { id: "phase-2", title: "More", status: "pending" as const, updatedAt: "2026-11-20T10:00:00Z" };
+    await new JsonPhaseStateStore().save(join(dir, "acme"), { planId: "p1", planVersion: 1, phases: [waiting, next] });
+    expect(await a.phasePullRequest({ project: "acme", phaseId: "phase-1" })).toEqual({ ...pr, reviewedSha: "abc1234" });
+    expect(read).toEqual([pr.url]);
+    await expect(a.phasePullRequest({ project: "acme", phaseId: "phase-2" })).rejects.toThrow('Phase "phase-2" has no pull request.');
+    await expect(a.phasePullRequest({ project: "acme", phaseId: "nope" })).rejects.toThrow('The plan has no phase "nope".');
+    await expect(a.phasePullRequest({ project: "ghost", phaseId: "phase-1" })).rejects.toThrow(/Unknown project/);
+  });
+
   describe("buildApp", () => {
     const build = () => new JsonBuildStatusStore(join(dir, "plans"));
     const approved = async (a = actions()) => {

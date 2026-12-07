@@ -419,6 +419,7 @@ async function main(): Promise<number> {
       auditFor: (project) => new JsonlAudit(runsDirFor(project.configPath)),
       spawnFactory: spawnFactoryCli(fileURLToPath(import.meta.url), process.cwd()),
       merger: new (await import("./adapters/ghMerger.ts")).GhMerger(),
+      prReader: new (await import("./adapters/ghPullRequestReader.ts")).GhPullRequestReader(),
       memory: new JsonlMemory(),
     });
     // A fresh random token per start: it travels only inside the page this server serves.

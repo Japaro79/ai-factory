@@ -134,7 +134,28 @@ export interface PlanStore {
   list(): Promise<PlanRecord[]>;
 }
 
-/** Merges a pull request. Called only after the code policy (`mergeDecision`) allowed it. */
+/** A pull request as the owner reviews it in the panel. */
+export interface PullRequestView {
+  url: string;
+  title: string;
+  state: string;
+  body: string;
+  /** The current head commit; when it is not the reviewed one, a merge decision is refused. */
+  headSha: string;
+  additions: number;
+  deletions: number;
+  files: { path: string; additions: number; deletions: number }[];
+  diff: string;
+  /** Whether `diff` was cut to a fixed size. */
+  diffTruncated: boolean;
+}
+
+/** Reads a pull request for the owner; read-only. */
+export interface PullRequestReader {
+  read(prUrl: string): Promise<PullRequestView>;
+}
+
+/** Merges a pull request. Called only after the code policy (`mergeDecision`) allowed it, or on the owner's decision. */
 export interface Merger {
   /** Merges only if the PR head is still `headSha`, the commit that was reviewed; a later push makes it fail. */
   merge(prUrl: string, headSha: string): Promise<void>;
