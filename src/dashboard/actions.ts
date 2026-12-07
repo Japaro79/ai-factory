@@ -5,7 +5,7 @@ import { OWNER_RULE } from "../application/createProject.ts";
 import type { PhaseRunResult } from "../application/phaseRunner.ts";
 import { advisePhase, resolvePhase } from "../application/phaseRunner.ts";
 import { approvePlan, loadPlan, revisePlan, startPlan, type PlanDeps } from "../application/planSession.ts";
-import type { AuditLog, BuildStatus, BuildStatusStore, PhaseAdvisor, PhaseStateStore, PlanStore, Planner } from "../application/ports.ts";
+import type { AuditLog, BuildStatus, BuildStatusStore, Merger, PhaseAdvisor, PhaseStateStore, PlanStore, Planner } from "../application/ports.ts";
 import type { HumanDecision, PhaseRunState } from "../domain/phases.ts";
 import type { PlanRecord, Platform } from "../domain/plan.ts";
 import { validateProjectName } from "../domain/scaffold.ts";
@@ -50,6 +50,8 @@ export interface LocalActionsDeps {
   auditFor(project: ProjectEntry): AuditLog;
   /** Starts `factory <args>` as a detached child of this runtime, without a shell. */
   spawnFactory(args: string[]): void;
+  /** Merges a waiting phase's pull request when the owner decides `merge`; without it that decision is refused. */
+  merger?: Merger;
   memory?: PlanDeps["memory"];
 }
 
@@ -85,7 +87,7 @@ export function localActions(deps: LocalActionsDeps): PanelActions {
     phaseStatus: async (name) => (await deps.phaseStore.load((await project(name)).repoPath)) ?? null,
     resolvePhase: async ({ project: name, phaseId, decision, answer }) => {
       const entry = await project(name);
-      const result = await resolvePhase(entry.repoPath, phaseId, decision, { store: deps.phaseStore, audit: deps.auditFor(entry) }, answer);
+      const result = await resolvePhase(entry.repoPath, phaseId, decision, { store: deps.phaseStore, audit: deps.auditFor(entry), merger: deps.merger }, answer);
       // The decision unblocks the run: build the phases that are left, as `factory phases run` would.
       if (result.status === "pending") deps.spawnFactory(["phases", "run", "--project", name]);
       return result;

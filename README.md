@@ -189,7 +189,7 @@ Once a plan is approved, the factory builds its phases one after another, each t
 ```
 factory phases run --project <name> [--plan <id>]     build the phases in order (plan id from <repo>/.factory/app.json by default)
 factory phases status --project <name> [--json]       where each phase is
-factory phases resolve --project <name> --phase <id> --decision merged|retry|skip [--answer "<text>"]
+factory phases resolve --project <name> --phase <id> --decision merge|merged|retry|skip [--answer "<text>"]
 ```
 
 The merge policy lives in code (`mergeDecision` in `src/domain/phases.ts`), never in an AI. A phase is merged
@@ -197,7 +197,8 @@ automatically **only when**: the pull request was opened, the risk is `low`, eve
 returned a verdict with no `blocker` and no `major` finding (minor findings never block). On high risk, a rejection,
 a failed check, a missing reviewer, a failed merge, or the round or cost limit, the factory stops, saves the phase as
 `waiting-human` with the reason and the PR, and waits for you. Nothing after that phase runs until you decide:
-`merged` (you merged it yourself), `retry` (build it again) or `skip`. The merge uses
+`merge` (the factory merges its PR at the commit that was reviewed; "Mergéala" in the panel), `merged` (you merged it
+yourself), `retry` (build it again) or `skip`. The merge uses
 `gh pr merge --merge --match-head-commit <sha>` with the commit the checks and reviewers saw, so a commit pushed
 after the review makes the merge fail and the phase wait for you, never merged unreviewed. When a retried phase opens
 its new pull request, the factory closes the previous attempt's one with the comment `Superseded by <url>.`

@@ -35,7 +35,7 @@ function phaseLines(result: PhaseRunResult, name: string): string[] {
   if (result.status === "done") return [...lines, "", "All phases are done."];
   const waiting = result.state.phases.find((p) => p.status === "waiting-human");
   if (!waiting) return [...lines, "", `Continue with: factory phases run --project ${name}`];
-  return [...lines, "", `Stopped at phase ${waiting.id}: a human decides. Merge or close its PR, then run:`, `factory phases resolve --project ${name} --phase ${waiting.id} --decision merged|retry|skip`];
+  return [...lines, "", `Stopped at phase ${waiting.id}: a human decides. Read its PR, then run:`, `factory phases resolve --project ${name} --phase ${waiting.id} --decision merge|merged|retry|skip`];
 }
 
 /** `factory create`: turns an approved plan into a new project (folder, scaffold, git, registry, private repo), and with --run-phases builds its phases. */

@@ -129,6 +129,17 @@ describe("localActions", () => {
     expect(spawned).toHaveLength(1);
   });
 
+  it("merge merges the waiting phase's PR at its reviewed commit through the panel's merger, then continues the run", async () => {
+    const merges: string[][] = [];
+    const a = localActions({ ...depsOf(), merger: { merge: async (url, sha) => void merges.push([url, sha]) } });
+    const waiting = { id: "phase-1", title: "Base", status: "waiting-human" as const, reason: "high risk", prUrl: "https://github.com/acme/app/pull/1", headSha: "abc1234", updatedAt: "2026-11-20T10:00:00Z" };
+    const next = { id: "phase-2", title: "More", status: "pending" as const, updatedAt: "2026-11-20T10:00:00Z" };
+    await new JsonPhaseStateStore().save(join(dir, "acme"), { planId: "p1", planVersion: 1, phases: [waiting, next] });
+    expect((await a.resolvePhase({ project: "acme", phaseId: "phase-1", decision: "merge" })).status).toBe("pending");
+    expect(merges).toEqual([["https://github.com/acme/app/pull/1", "abc1234"]]);
+    expect(spawned).toEqual([["phases", "run", "--project", "acme"]]);
+  });
+
   describe("buildApp", () => {
     const build = () => new JsonBuildStatusStore(join(dir, "plans"));
     const approved = async (a = actions()) => {
