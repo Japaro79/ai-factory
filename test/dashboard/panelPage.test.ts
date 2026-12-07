@@ -130,8 +130,22 @@ describe("panel page", () => {
     // A box for the answer, sent only with retry, and kept while the 3 s refresh runs.
     expect(script).toContain('el("textarea"');
     expect(script).toContain('decision === "retry" && answer ? { decision, answer } : { decision }');
-    expect(script).toMatch(/async function loadPhases\(\) \{\r?\n    if \(!current \|\| \$\("phases-body"\)\.contains\(document\.activeElement\) && document\.activeElement\.tagName === "TEXTAREA"\) return;/);
+    expect(script).toMatch(/async function loadPhases\(force\) \{\r?\n    if \(!current \|\| \$\("phases-body"\)\.contains\(document\.activeElement\) && document\.activeElement\.tagName === "TEXTAREA"\) return;/);
     expect(script).toContain("area.value = drafts[key]");
+  });
+
+  it("shows a waiting phase's pull request in the panel as plain text, and keeps it open across refreshes", () => {
+    const script = /<script id="panel-script">([\s\S]*?)<\/script>/.exec(html)?.[1] ?? "";
+    const view = /function prView\(d\) \{[\s\S]*?\r?\n  \}\r?\n/.exec(script)?.[0] ?? "";
+    expect(view).not.toBe("");
+    expect(view).not.toContain("innerHTML");
+    expect(view).toContain("d.headSha !== d.reviewedSha");
+    expect(view).toContain("d.diffTruncated");
+    expect(script).toContain('el("button", open ? "Ocultar la PR" : "Ver la PR")');
+    expect(script).toContain('"/phases/" + encodeURIComponent(ph.id) + "/pr"');
+    // The 3 s refresh pauses while a view is open; the owner's own actions still refresh.
+    expect(script).toContain("if (!force && Object.values(prViews).some((v) => v.open)) return;");
+    expect(script).toContain("setInterval(loadPhases, 3000)");
   });
 
   it("shows a waiting phase's advice as choices, the recommended one marked, rendered only with textContent", () => {

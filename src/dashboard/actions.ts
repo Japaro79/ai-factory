@@ -5,7 +5,7 @@ import { OWNER_RULE } from "../application/createProject.ts";
 import type { PhaseRunResult } from "../application/phaseRunner.ts";
 import { advisePhase, resolvePhase } from "../application/phaseRunner.ts";
 import { approvePlan, loadPlan, revisePlan, startPlan, type PlanDeps } from "../application/planSession.ts";
-import type { AuditLog, BuildStatus, BuildStatusStore, Merger, PhaseAdvisor, PhaseStateStore, PlanStore, Planner } from "../application/ports.ts";
+import type { AuditLog, BuildStatus, BuildStatusStore, Merger, PhaseAdvisor, PullRequestReader, PullRequestView, PhaseStateStore, PlanStore, Planner } from "../application/ports.ts";
 import type { HumanDecision, PhaseRunState } from "../domain/phases.ts";
 import type { PlanRecord, Platform } from "../domain/plan.ts";
 import { validateProjectName } from "../domain/scaffold.ts";
@@ -34,6 +34,8 @@ export interface PanelActions {
   resolvePhase(input: { project: string; phaseId: string; decision: HumanDecision; answer?: string }): Promise<PhaseRunResult>;
   /** Asks the factory again for advice on a waiting phase, with the owner's draft answer; a failed call is saved, not thrown. */
   advisePhase(input: { project: string; phaseId: string; draft?: string }): Promise<PhaseRunState>;
+  /** A waiting phase's pull request, with the commit that was reviewed (`null` when the phase predates it). */
+  phasePullRequest(input: { project: string; phaseId: string }): Promise<PullRequestView & { reviewedSha: string | null }>;
   /** Starts `factory create <id> ... --run-phases` in the background for an approved plan and returns at once. */
   buildApp(input: { id: string; name: string; parent: string; owner: string }): Promise<{ started: true }>;
 }
@@ -52,6 +54,8 @@ export interface LocalActionsDeps {
   spawnFactory(args: string[]): void;
   /** Merges a waiting phase's pull request when the owner decides `merge`; without it that decision is refused. */
   merger?: Merger;
+  /** Reads a phase's pull request for the owner to review in the panel. */
+  prReader?: PullRequestReader;
   memory?: PlanDeps["memory"];
 }
 
@@ -95,6 +99,14 @@ export function localActions(deps: LocalActionsDeps): PanelActions {
     advisePhase: async ({ project: name, phaseId, draft }) => {
       const entry = await project(name);
       return advisePhase(entry.repoPath, phaseId, { store: deps.phaseStore, audit: deps.auditFor(entry), advisor: await deps.advisor(), plans: deps.plans }, draft);
+    },
+    phasePullRequest: async ({ project: name, phaseId }) => {
+      const entry = await project(name);
+      const phase = (await deps.phaseStore.load(entry.repoPath))?.phases.find((p) => p.id === phaseId);
+      if (!phase) throw new Error(`The plan has no phase "${phaseId}".`);
+      if (!phase.prUrl) throw new Error(`Phase "${phaseId}" has no pull request.`);
+      if (!deps.prReader) throw new Error("No pull request reader is configured.");
+      return { ...(await deps.prReader.read(phase.prUrl)), reviewedSha: phase.headSha ?? null };
     },
     buildApp: async ({ id, name, parent, owner }) => {
       // Claimed before the first await, so two requests at once cannot both pass the running-build check.

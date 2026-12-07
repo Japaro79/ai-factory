@@ -29,6 +29,7 @@ const fake = (): PanelActions => {
     resolvePhase: rec("resolvePhase", { status: "pending" }),
     advisePhase: rec("advisePhase", { planId: "p1" }),
     buildApp: rec("buildApp", { started: true }),
+    phasePullRequest: rec("phasePullRequest", { title: "t" }),
   } as PanelActions;
 };
 
@@ -92,6 +93,15 @@ describe("panel server: routes", () => {
     expect(calls.at(-1)).toEqual(["requestChange", { project: "shop", text: "fix the footer" }]);
     expect((await post("/api/projects/shop/phases/p2/resolve", { decision: "retry" })).status).toBe(200);
     expect(calls.at(-1)).toEqual(["resolvePhase", { project: "shop", phaseId: "p2", decision: "retry" }]);
+  });
+
+  it("reads a waiting phase's pull request with the token, and refuses without it", async () => {
+    const get = (headers: Record<string, string>) => fetch(url + "/api/projects/shop/phases/p2/pr", { headers });
+    const ok = await get({ "x-factory-token": TOKEN });
+    expect(ok.status).toBe(200);
+    expect(await ok.json()).toEqual({ title: "t" });
+    expect(calls.at(-1)).toEqual(["phasePullRequest", { project: "shop", phaseId: "p2" }]);
+    expect((await get({ "x-factory-token": "0".repeat(64) })).status).toBe(403);
   });
 
   it("asks for a waiting phase's advice again, with the owner's draft, and refuses a draft that is not text or too long", async () => {

@@ -8,7 +8,7 @@ import { HUMAN_DECISIONS } from "../domain/phases.ts";
 import { PLATFORMS } from "../domain/plan.ts";
 import type { PanelActions } from "./actions.ts";
 import { summarizeRun, type AuditLine, type RunSummary } from "./runSummary.ts";
-import { checkHost, checkMethod, checkWrite, MAX_BODY_BYTES, newToken } from "./security.ts";
+import { checkHost, checkMethod, checkWrite, MAX_BODY_BYTES, newToken, tokenMatches } from "./security.ts";
 
 const PAGE = fileURLToPath(new URL("./page.html", import.meta.url));
 
@@ -63,6 +63,8 @@ interface Route {
   method: "GET" | "POST";
   pattern: RegExp;
   schema?: z.ZodType;
+  /** A read that needs the page token too: it returns private content or calls out (a pull request through gh). */
+  tokenRead?: true;
   // The body was already parsed by `schema`, so each route reads only the fields its schema guarantees.
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   run(a: PanelActions, params: string[], body: any): Promise<unknown>;
@@ -83,6 +85,7 @@ const ROUTES: Route[] = [
   { method: "GET", pattern: /^\/api\/projects$/, run: (a) => a.listProjects() },
   { method: "POST", pattern: /^\/api\/projects\/([^/]+)\/requests$/, schema: z.strictObject({ text }), run: (a, [project], b) => a.requestChange({ project: project!, text: b.text }) },
   { method: "GET", pattern: /^\/api\/projects\/([^/]+)\/phases$/, run: async (a, [project]) => ({ state: await a.phaseStatus(project!) }) },
+  { method: "GET", pattern: /^\/api\/projects\/([^/]+)\/phases\/([^/]+)\/pr$/, tokenRead: true, run: (a, [project, phaseId]) => a.phasePullRequest({ project: project!, phaseId: phaseId! }) },
   {
     method: "POST",
     pattern: /^\/api\/projects\/([^/]+)\/phases\/([^/]+)\/resolve$/,
@@ -143,6 +146,10 @@ async function panelCall(req: IncomingMessage, path: string, port: number, token
   if (route.method === "POST") {
     const rejected = checkWrite({ origin: header(req, "origin"), contentType: header(req, "content-type"), token: header(req, "x-factory-token") }, { port, token });
     if (rejected) throw new Refused(rejected.status, rejected.error);
+  }
+  if (route.tokenRead) {
+    const given = header(req, "x-factory-token");
+    if (!given || !tokenMatches(given, token)) throw new Refused(403, "Invalid or missing token");
   }
   const params = hit.m!.slice(1).map((p) => {
     try {

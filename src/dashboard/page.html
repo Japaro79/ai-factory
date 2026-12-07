@@ -218,6 +218,10 @@
   .proj b { font-weight: 500; } .proj small { color: var(--muted); margin-left: 8px; }
   .phase { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; padding: 8px 0; border-top: 1px solid var(--hair); }
   .phase .st { font-family: var(--mono); font-size: 12px; } .phase .st.waiting-human { color: var(--warn); } .phase .st.merged { color: var(--ok); }
+  .prview { display: grid; gap: 8px; margin: 8px 0; padding: 12px; border: 1px solid var(--line, rgba(255,255,255,.12)); border-radius: 10px; }
+  .prview pre { margin: 0; max-height: 480px; overflow: auto; white-space: pre-wrap; font-family: var(--mono); font-size: 12px; }
+  .prview ul { margin: 0; padding-left: 18px; font-family: var(--mono); font-size: 12px; }
+  .prview .diff .add { color: #8fd18f; } .prview .diff .del { color: var(--bad); } .prview .diff .hunk { color: var(--warn); }
   .phase .causes { flex-basis: 100%; margin: 0; padding-left: 18px; color: var(--ink); } .phase .causes li { margin: 2px 0; }
   .phase .answered { flex-basis: 100%; color: var(--ink-2, inherit); } .phase textarea { flex-basis: 100%; }
   .phase .advice { flex-basis: 100%; } .phase .advice h4 { margin: 4px 0; } .phase .advice fieldset { border: 1px solid var(--hair); margin: 6px 0; }
@@ -657,6 +661,7 @@ setInterval(poll, 2000);
   async function api(method, path, body) {
     const init = { method, cache: "no-store", headers: {} };
     if (method === "POST") { init.headers = { "content-type": "application/json", "x-factory-token": TOKEN }; init.body = JSON.stringify(body ?? {}); }
+    else init.headers = { "x-factory-token": TOKEN };
     const res = await fetch(path, init);
     const json = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(json.error || "Error " + res.status);
@@ -775,7 +780,7 @@ setInterval(poll, 2000);
     // The runs and the project's phases live in other views of the side navigation, so these links switch to them.
     const go = (text, href, show) => { const a = el("a", text); a.href = href; a.addEventListener("click", (ev) => { ev.preventDefault(); show(); }); links.append(a); };
     go("Ver las ejecuciones en vivo", "#view", () => setView("run"));
-    if (b.project) go("Ver las fases del proyecto", "#phases-view", () => { current = b.project; drawProject(); drawSideProjects(); setView("project"); loadPhases(); });
+    if (b.project) go("Ver las fases del proyecto", "#phases-view", () => { current = b.project; drawProject(); drawSideProjects(); setView("project"); loadPhases(true); });
     box.append(links);
   }
   // Re-reads the plan's build record (and its phases once the project exists) without touching the version being viewed.
@@ -835,7 +840,7 @@ setInterval(poll, 2000);
     for (const pr of projects) {
       const b = sideItem(pr.name, pr.repoPath, "", view === "project" && current === pr.name);
       b.dataset.project = pr.name;
-      b.addEventListener("click", () => { current = pr.name; drawProject(); setView("project"); loadPhases(); });
+      b.addEventListener("click", () => { current = pr.name; drawProject(); setView("project"); loadPhases(true); });
       box.append(b);
     }
   }
@@ -851,6 +856,25 @@ setInterval(poll, 2000);
   const drafts = {};
   // The advice option the owner chose per decision, per waiting phase, kept across the refresh like the drafts.
   const picks = {};
+  // The pull request views the owner opened, by project/phase: kept across refreshes, which pause while one is open.
+  const prViews = {};
+  // Pull request text is untrusted: every piece goes in through textContent (el), never as HTML.
+  function prView(d) {
+    const box = el("div", undefined, "prview");
+    box.append(el("b", d.title), el("small", d.state + " · " + d.files.length + " archivos · +" + d.additions + " −" + d.deletions));
+    if (d.reviewedSha && d.headSha !== d.reviewedSha) box.append(el("p", "La PR ha cambiado desde la revisión: «Mergéala» la rechazará. Repite la fase o mírala en GitHub.", "msg err"));
+    if (d.body) box.append(el("pre", d.body));
+    const files = el("ul");
+    for (const f of d.files) files.append(el("li", f.path + "  +" + f.additions + " −" + f.deletions));
+    const diff = el("pre", undefined, "diff");
+    for (const line of d.diff.split("\n")) {
+      const kind = line.startsWith("@@") ? "hunk" : line.startsWith("+") && !line.startsWith("+++") ? "add" : line.startsWith("-") && !line.startsWith("---") ? "del" : "";
+      diff.append(el("span", line + "\n", kind || undefined));
+    }
+    box.append(files, diff);
+    if (d.diffTruncated) box.append(el("p", "El diff es muy largo y se ha cortado aquí; el resto está en GitHub.", "msg"));
+    return box;
+  }
   // The answer text for the chosen options, one line per decision in the advice's order.
   function adviceText(advice, picked) {
     return advice.decisions.flatMap((d, i) => { const o = d.options[picked[i]]; return o ? [d.question + " → " + o.label + " (" + o.why + ")"] : []; }).join("\n");
@@ -904,8 +928,9 @@ setInterval(poll, 2000);
     for (const b of document.querySelectorAll("#plan-list [data-plan]")) b.setAttribute("aria-current", String(view === "plan" && b.dataset.plan === plan?.id));
     for (const b of document.querySelectorAll("#side-projects [data-project]")) b.setAttribute("aria-current", String(view === "project" && b.dataset.project === current));
   });
-  async function loadPhases() {
+  async function loadPhases(force) {
     if (!current || $("phases-body").contains(document.activeElement) && document.activeElement.tagName === "TEXTAREA") return;
+    if (!force && Object.values(prViews).some((v) => v.open)) return;
     try {
       const { state } = await api("GET", "/api/projects/" + encodeURIComponent(current) + "/phases"), box = $("phases-body");
       $("phases-head").textContent = current + (state ? " · plan " + state.planId + " v" + state.planVersion : "");
@@ -929,9 +954,22 @@ setInterval(poll, 2000);
             const draft = (drafts[key] || "").trim();
             await api("POST", "/api/projects/" + encodeURIComponent(current) + "/phases/" + encodeURIComponent(ph.id) + "/advice", draft ? { draft } : {});
             delete picks[key];
-            await loadPhases();
+            await loadPhases(true);
           }));
           row.append(again);
+          if (ph.prUrl) {
+            const open = prViews[key]?.open;
+            const see = el("button", open ? "Ocultar la PR" : "Ver la PR"); see.type = "button";
+            see.addEventListener("click", () => {
+              if (prViews[key]?.open) { prViews[key].open = false; loadPhases(true); return; }
+              busy(see, "phases-msg", "Leyendo la PR…", async () => {
+                prViews[key] = { open: true, data: await api("GET", "/api/projects/" + encodeURIComponent(current) + "/phases/" + encodeURIComponent(ph.id) + "/pr") };
+                await loadPhases(true);
+              });
+            });
+            row.append(see);
+            if (open) row.append(prView(prViews[key].data));
+          }
           // "Mergéala" only when the factory knows the reviewed commit; older phases are merged on GitHub by hand.
           const decisions = [["merged", "Ya la he mergeado"], ["retry", "Repetir con mi respuesta"], ["skip", "Saltar la fase"]];
           if (ph.prUrl && ph.headSha) decisions.unshift(["merge", "Mergéala"]);
@@ -942,7 +980,8 @@ setInterval(poll, 2000);
               await api("POST", "/api/projects/" + encodeURIComponent(current) + "/phases/" + encodeURIComponent(ph.id) + "/resolve", decision === "retry" && answer ? { decision, answer } : { decision });
               delete drafts[key];
               delete picks[key];
-              await loadPhases();
+              delete prViews[key];
+              await loadPhases(true);
               // A decision that leaves phases to build starts them in the background; follow them in the plan view.
               setTimeout(refreshBuild, 4000);
             }));

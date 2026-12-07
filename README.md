@@ -198,7 +198,9 @@ returned a verdict with no `blocker` and no `major` finding (minor findings neve
 a failed check, a missing reviewer, a failed merge, or the round or cost limit, the factory stops, saves the phase as
 `waiting-human` with the reason and the PR, and waits for you. Nothing after that phase runs until you decide:
 `merge` (the factory merges its PR at the commit that was reviewed; "Mergéala" in the panel), `merged` (you merged it
-yourself), `retry` (build it again) or `skip`. The merge uses
+yourself), `retry` (build it again) or `skip`. In the panel, "Ver la PR" shows the waiting phase's pull request
+(description, changed files and diff, read through your local `gh`) and warns when its head moved after the review,
+so you can decide without leaving the factory. The merge uses
 `gh pr merge --merge --match-head-commit <sha>` with the commit the checks and reviewers saw, so a commit pushed
 after the review makes the merge fail and the phase wait for you, never merged unreviewed. When a retried phase opens
 its new pull request, the factory closes the previous attempt's one with the comment `Superseded by <url>.`
