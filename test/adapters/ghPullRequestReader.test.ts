@@ -63,6 +63,19 @@ describe("GhPullRequestReader", () => {
     expect(gh.calls).toEqual([]);
   });
 
+  it("refuses a link with anything after or around it, so no stored value can reach gh as an option", async () => {
+    const gh = fakeGh("");
+    for (const bad of [`${URL}\n`, `${URL} --web`, `${URL}%PATH%`, `${URL}"&calc`, "https://github.com.evil.com/a/b/pull/1", "http://github.com/acme/app/pull/1"]) {
+      await expect(new GhPullRequestReader(gh.run).read(bad)).rejects.toThrow("is not a GitHub pull request link.");
+    }
+    expect(gh.calls).toEqual([]);
+  });
+
+  it("keeps a diff of exactly the limit whole", async () => {
+    const pr = await new GhPullRequestReader(fakeGh("x".repeat(MAX_DIFF_CHARS)).run).read(URL);
+    expect([pr.diff.length, pr.diffTruncated]).toEqual([MAX_DIFF_CHARS, false]);
+  });
+
   it("reports a failing gh call with its message", async () => {
     await expect(new GhPullRequestReader(fakeGh("", { on: "view", code: 1 }).run).read(URL)).rejects.toThrow("gh pr view failed (1): not found");
     await expect(new GhPullRequestReader(fakeGh("", { on: "diff", code: 1 }).run).read(URL)).rejects.toThrow("gh pr diff failed (1): not found");

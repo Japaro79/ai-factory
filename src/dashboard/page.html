@@ -930,9 +930,13 @@ setInterval(poll, 2000);
   });
   async function loadPhases(force) {
     if (!current || $("phases-body").contains(document.activeElement) && document.activeElement.tagName === "TEXTAREA") return;
-    if (!force && Object.values(prViews).some((v) => v.open)) return;
+    // Only a view open in the project on screen pauses the refresh; views left in another project never do.
+    if (!force && Object.entries(prViews).some(([k, v]) => v.open && k.startsWith(current + "/"))) return;
     try {
       const { state } = await api("GET", "/api/projects/" + encodeURIComponent(current) + "/phases"), box = $("phases-body");
+      // A phase decided elsewhere (the CLI, another tab) is no longer waiting: its view goes, so the refresh resumes.
+      const waiting = new Set((state?.phases || []).filter((p) => p.status === "waiting-human").map((p) => current + "/" + p.id));
+      for (const k of Object.keys(prViews)) if (k.startsWith(current + "/") && !waiting.has(k)) delete prViews[k];
       $("phases-head").textContent = current + (state ? " · plan " + state.planId + " v" + state.planVersion : "");
       box.replaceChildren();
       if (!state) { box.append(el("p", "Aún no se ha ejecutado ninguna fase.")); return; }

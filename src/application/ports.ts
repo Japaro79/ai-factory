@@ -134,7 +134,6 @@ export interface PlanStore {
   list(): Promise<PlanRecord[]>;
 }
 
-/** Merges a pull request. Called only after the code policy (`mergeDecision`) allowed it. */
 /** A pull request as the owner reviews it in the panel. */
 export interface PullRequestView {
   url: string;
@@ -156,6 +155,7 @@ export interface PullRequestReader {
   read(prUrl: string): Promise<PullRequestView>;
 }
 
+/** Merges a pull request. Called only after the code policy (`mergeDecision`) allowed it, or on the owner's decision. */
 export interface Merger {
   /** Merges only if the PR head is still `headSha`, the commit that was reviewed; a later push makes it fail. */
   merge(prUrl: string, headSha: string): Promise<void>;

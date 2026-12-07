@@ -144,7 +144,9 @@ describe("panel page", () => {
     expect(script).toContain('el("button", open ? "Ocultar la PR" : "Ver la PR")');
     expect(script).toContain('"/phases/" + encodeURIComponent(ph.id) + "/pr"');
     // The 3 s refresh pauses while a view is open; the owner's own actions still refresh.
-    expect(script).toContain("if (!force && Object.values(prViews).some((v) => v.open)) return;");
+    // Scoped to the project on screen, and a view whose phase is no longer waiting is dropped, so the refresh resumes.
+    expect(script).toContain('if (!force && Object.entries(prViews).some(([k, v]) => v.open && k.startsWith(current + "/"))) return;');
+    expect(script).toContain('if (k.startsWith(current + "/") && !waiting.has(k)) delete prViews[k];');
     expect(script).toContain("setInterval(loadPhases, 3000)");
   });
 
