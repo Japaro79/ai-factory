@@ -1,6 +1,6 @@
 {
   "name": "@japaro79/ai-factory",
-  "version": "0.10.0",
+  "version": "0.11.0",
   "type": "module",
   "description": "Local AI software factory: GitHub issue or text request -> spec -> TDD build -> checks -> 4 reviewers -> risk gate -> pull request.",
   "license": "MIT",
