@@ -932,9 +932,12 @@ setInterval(poll, 2000);
             await loadPhases();
           }));
           row.append(again);
-          for (const [decision, label] of [["merged", "Ya la he mergeado"], ["retry", "Repetir con mi respuesta"], ["skip", "Saltar la fase"]]) {
+          // "Mergéala" only when the factory knows the reviewed commit; older phases are merged on GitHub by hand.
+          const decisions = [["merged", "Ya la he mergeado"], ["retry", "Repetir con mi respuesta"], ["skip", "Saltar la fase"]];
+          if (ph.prUrl && ph.headSha) decisions.unshift(["merge", "Mergéala"]);
+          for (const [decision, label] of decisions) {
             const b = el("button", label); b.type = "button";
-            b.addEventListener("click", () => busy(b, "phases-msg", "Resolviendo…", async () => {
+            b.addEventListener("click", () => busy(b, "phases-msg", decision === "merge" ? "Mergeando la PR…" : "Resolviendo…", async () => {
               const answer = (drafts[key] || "").trim();
               await api("POST", "/api/projects/" + encodeURIComponent(current) + "/phases/" + encodeURIComponent(ph.id) + "/resolve", decision === "retry" && answer ? { decision, answer } : { decision });
               delete drafts[key];

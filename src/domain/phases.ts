@@ -10,6 +10,8 @@ export interface PhaseState {
   title: string;
   status: PhaseStatus;
   prUrl?: string;
+  /** The commit of `prUrl` the checks and reviewers saw; the owner's merge decision lands exactly this commit. */
+  headSha?: string;
   /** The pull request of the attempt a retry replaced; the next run that opens a new one closes it, then clears this. */
   supersededPrUrl?: string;
   /** Why a human is needed (waiting-human only). */
@@ -75,8 +77,9 @@ export interface PhaseRunState {
 
 /** "pending" means the run can go on; it is the state after a retry. */
 export type PhaseRunStatus = "done" | "waiting-human" | "pending";
-export type HumanDecision = "merged" | "retry" | "skip";
-export const HUMAN_DECISIONS: readonly HumanDecision[] = ["merged", "retry", "skip"];
+/** `merge`: the factory merges the phase's pull request; `merged`: the owner already merged it by hand. */
+export type HumanDecision = "merge" | "merged" | "retry" | "skip";
+export const HUMAN_DECISIONS: readonly HumanDecision[] = ["merge", "merged", "retry", "skip"];
 
 /** `reason` joins the causes in one line; `reasons` keeps each one apart, every risk reason included. */
 export type MergeDecision = { merge: true } | { merge: false; reason: string; reasons: string[] };
@@ -141,7 +144,8 @@ export function updatePhase(state: PhaseRunState, id: string, patch: Partial<Omi
 }
 
 /**
- * The human's answer for a phase that is waiting: it was merged by hand, run it again, or skip it. A retry may carry the
+ * The human's answer for a phase that is waiting: merge it (the caller merges the pull request first), it was merged by
+ * hand, run it again, or skip it. A retry may carry the
  * owner's answer to the causes; it is kept with those causes for the next run. A blank answer counts as none, and a retry
  * without one keeps an earlier answer.
  */
@@ -152,8 +156,8 @@ export function resolveDecision(state: PhaseRunState, id: string, decision: Huma
   const text = answer?.trim();
   if (text && decision !== "retry") throw new Error(`An answer goes only with retry, not with ${decision}.`);
   const cleared = { reason: undefined, reasons: undefined, advice: undefined, adviceError: undefined };
-  if (decision !== "retry") return updatePhase(state, id, { ...cleared, supersededPrUrl: undefined, status: decision === "merged" ? "merged" : "skipped" }, now);
+  if (decision !== "retry") return updatePhase(state, id, { ...cleared, supersededPrUrl: undefined, status: decision === "skip" ? "skipped" : "merged" }, now);
   const asked = phase.reasons ?? (phase.reason ? [phase.reason] : []);
   // The PR of this attempt (or of an earlier one a failed retry never replaced) is remembered for the next run to close.
-  return updatePhase(state, id, { ...cleared, status: "pending", prUrl: undefined, supersededPrUrl: phase.prUrl ?? phase.supersededPrUrl, ...(text ? { answer: { text, reasons: asked, at: now } } : {}) }, now);
+  return updatePhase(state, id, { ...cleared, status: "pending", prUrl: undefined, headSha: undefined, supersededPrUrl: phase.prUrl ?? phase.supersededPrUrl, ...(text ? { answer: { text, reasons: asked, at: now } } : {}) }, now);
 }

@@ -94,7 +94,7 @@ export async function runPhases(input: { record: PlanRecord }, deps: PhaseRunner
     }
     const facts =
       outcome.status === "pr-opened"
-        ? { prUrl: outcome.prUrl, risk: outcome.risk.level, rounds: outcome.rounds, costUsd: outcome.costUsd }
+        ? { prUrl: outcome.prUrl, headSha: outcome.headSha, risk: outcome.risk.level, rounds: outcome.rounds, costUsd: outcome.costUsd }
         : { costUsd: outcome.costUsd };
 
     const decision = mergeDecision(outcome);
@@ -166,17 +166,19 @@ export async function runPhases(input: { record: PlanRecord }, deps: PhaseRunner
 }
 
 /**
- * The human's decision for a phase that is waiting: merged by hand, retry, or skip. Only a waiting phase can be resolved.
- * A retry may carry the owner's answer to the causes that stopped it.
+ * The human's decision for a phase that is waiting: merge it, merged by hand, retry, or skip. Only a waiting phase can be
+ * resolved. A retry may carry the owner's answer to the causes that stopped it. `merge` merges the phase's pull request
+ * at the commit that was reviewed before anything is saved, so a failed merge leaves the phase waiting.
  */
 export async function resolvePhase(
   repoPath: string,
   phaseId: string,
   decision: HumanDecision,
-  deps: Pick<PhaseRunnerDeps, "store" | "audit" | "now">,
+  deps: Pick<PhaseRunnerDeps, "store" | "audit" | "now"> & { merger?: Merger },
   answer?: string,
 ): Promise<PhaseRunResult> {
   const at = (deps.now ?? (() => new Date()))().toISOString();
+  if (decision === "merge") await mergeWaiting(repoPath, phaseId, deps, answer);
   const state = (await change(deps.store, repoPath, (current) => {
     if (!current) throw new Error("No phases have run in this project yet.");
     return resolveDecision(current, phaseId, decision, at, answer);
@@ -267,6 +269,19 @@ async function advise(
   }
   await log(dropped ? { outcome: "info", costUsd: event.costUsd, detail: { dropped: "the phase changed while the advice was prepared" } } : event);
   return { state: after ?? state, dropped };
+}
+
+/** Merges a waiting phase's pull request at its reviewed commit; refuses what the decision itself would refuse first. */
+async function mergeWaiting(repoPath: string, phaseId: string, deps: Pick<PhaseRunnerDeps, "store"> & { merger?: Merger }, answer?: string) {
+  if (answer?.trim()) throw new Error("An answer goes only with retry, not with merge.");
+  const state = await deps.store.load(repoPath);
+  if (!state) throw new Error("No phases have run in this project yet.");
+  const phase = state.phases.find((p) => p.id === phaseId);
+  if (!phase) throw new Error(`The plan has no phase "${phaseId}".`);
+  if (phase.status !== "waiting-human") throw new Error(`Phase "${phaseId}" is ${phase.status}, not waiting-human.`);
+  if (!phase.prUrl || !phase.headSha) throw new Error(`Phase "${phaseId}" has no reviewed commit to merge; merge its pull request on GitHub and choose merged.`);
+  if (!deps.merger) throw new Error("No merger is configured to merge the pull request.");
+  await deps.merger.merge(phase.prUrl, phase.headSha);
 }
 
 /** How many times the save of a paid advice is tried while the lock stays busy. */

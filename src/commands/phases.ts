@@ -6,7 +6,7 @@ import type { CommandResult } from "./plan.ts";
 
 export const PHASES_USAGE = `factory phases run --project <name> [--plan <id>]
 factory phases status --project <name> [--json]
-factory phases resolve --project <name> --phase <id> --decision merged|retry|skip [--answer "<text>"]`;
+factory phases resolve --project <name> --phase <id> --decision merge|merged|retry|skip [--answer "<text>"]`;
 
 export interface PhasesArgs {
   action?: string;
@@ -46,7 +46,7 @@ function summary(result: PhaseRunResult): CommandResult {
   if (result.status === "done") return { code: 0, output: `${text}\n\nAll phases are done.`, stderr: false };
   if (result.status === "pending") return { code: 0, output: `${text}\n\nContinue with: factory phases run --project <name>`, stderr: false };
   const waiting = result.state.phases.find((p) => p.status === "waiting-human")!;
-  const help = `Stopped at phase ${waiting.id}: a human decides. Merge or close its PR, then run:\nfactory phases resolve --project <name> --phase ${waiting.id} --decision merged|retry|skip`;
+  const help = `Stopped at phase ${waiting.id}: a human decides. Read its PR, then run:\nfactory phases resolve --project <name> --phase ${waiting.id} --decision merge|merged|retry|skip`;
   return { code: 1, output: `${text}\n\n${help}`, stderr: false };
 }
 
@@ -79,7 +79,7 @@ export async function phasesCommand(args: PhasesArgs, deps: PhasesCommandDeps): 
     }
     if (args.action === "resolve") {
       if (!args.phase) return fail("resolve needs --phase <id>.");
-      if (!(HUMAN_DECISIONS as readonly string[]).includes(args.decision ?? "")) return fail(`resolve needs --decision merged|retry|skip, got "${args.decision ?? ""}".`);
+      if (!(HUMAN_DECISIONS as readonly string[]).includes(args.decision ?? "")) return fail(`resolve needs --decision merge|merged|retry|skip, got "${args.decision ?? ""}".`);
       return summary(await resolvePhase(deps.repoPath, args.phase, args.decision as HumanDecision, deps, args.answer));
     }
     return fail(`phases needs "run", "status" or "resolve".\n\n${PHASES_USAGE}`);

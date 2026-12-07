@@ -96,7 +96,7 @@ describe("factory phases (command module)", () => {
     const r = await t.run({ action: "run" });
     expect(r.code).toBe(1);
     expect(r.output).toContain("p1  waiting-human");
-    expect(r.output).toContain("factory phases resolve --project <name> --phase p1 --decision merged|retry|skip");
+    expect(r.output).toContain("factory phases resolve --project <name> --phase p1 --decision merge|merged|retry|skip");
     expect(t.merged).toEqual([]);
   });
 
@@ -123,12 +123,21 @@ describe("factory phases (command module)", () => {
     const t = setup([record("approved")], [opened(1, "high")], "p-shop");
     await t.run({ action: "run" });
     expect(await t.run({ action: "resolve", decision: "merged" })).toEqual({ code: 1, output: "resolve needs --phase <id>.", stderr: true });
-    expect(await t.run({ action: "resolve", phase: "p1", decision: "nope" })).toEqual({ code: 1, output: 'resolve needs --decision merged|retry|skip, got "nope".', stderr: true });
+    expect(await t.run({ action: "resolve", phase: "p1", decision: "nope" })).toEqual({ code: 1, output: 'resolve needs --decision merge|merged|retry|skip, got "nope".', stderr: true });
     expect(await t.run({ action: "resolve", phase: "p2", decision: "skip" })).toEqual({ code: 1, output: 'Phase "p2" is pending, not waiting-human.', stderr: true });
     const r = await t.run({ action: "resolve", phase: "p1", decision: "skip" });
     expect([r.code, r.stderr]).toEqual([0, false]);
     expect(r.output).toContain("p1  skipped");
     expect(t.state?.phases.map((p) => p.status)).toEqual(["skipped", "pending"]);
+  });
+
+  it("resolve --decision merge merges the waiting phase's PR through the command's merger and marks it merged", async () => {
+    const t = setup([record("approved")], [opened(1, "high")], "p-shop");
+    await t.run({ action: "run" });
+    const r = await t.run({ action: "resolve", phase: "p1", decision: "merge" });
+    expect([r.code, r.stderr]).toEqual([0, false]);
+    expect(r.output).toContain("p1  merged");
+    expect(t.merged).toEqual(["https://github.com/acme/shop/pull/1"]);
   });
 
   it("rejects an unknown action with the usage", async () => {

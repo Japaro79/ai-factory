@@ -74,7 +74,8 @@ Usage:
                                               only when risk is low, the checks pass and the 4 reviewers approve
                                               with no blocker or major finding; otherwise it stops and waits for you.
               [--plan <id>]                   The plan (default: the one in <repo>/.factory/app.json).
-              [--phase <id> --decision merged|retry|skip]  For resolve: your decision on a waiting phase.
+              [--phase <id> --decision merge|merged|retry|skip]  For resolve: your decision on a waiting phase (merge: the
+                                              factory merges its PR at the reviewed commit).
               [--answer "<text>"]             With retry: your answer to why the phase stopped; its next run follows it.
   factory usage [record --agent <a> --event <e>]  Show (or record) the local usage log; nothing leaves the machine.
   factory check assess|review|capture|confirm|receipt|mode|hook  Checkpoint: review a change at the depth its
@@ -417,6 +418,7 @@ async function main(): Promise<number> {
       advisor: async () => new (await import("./adapters/claudeAdvisor.ts")).ClaudeAdvisor(),
       auditFor: (project) => new JsonlAudit(runsDirFor(project.configPath)),
       spawnFactory: spawnFactoryCli(fileURLToPath(import.meta.url), process.cwd()),
+      merger: new (await import("./adapters/ghMerger.ts")).GhMerger(),
       memory: new JsonlMemory(),
     });
     // A fresh random token per start: it travels only inside the page this server serves.
