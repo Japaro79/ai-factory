@@ -1,7 +1,9 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { checkCommand } from "../../src/checkpoint/cli.ts";
 
@@ -90,5 +92,47 @@ describe("factory check input checks", () => {
     const r = await checkCommand({ action: "mode", arg: "off", cwd: repo, scope: "rpo" }, { settings });
     expect(r.code).toBe(1);
     expect((await checkCommand({ action: "mode", arg: "status", cwd: repo }, { settings })).output).toBe("Checkpoint: on (decided by default)");
+  });
+});
+
+describe("factory check on a change too large to diff", () => {
+  // About 40 MB of random bytes: dumped as text, git's output for it passes the 64 MB limit. Generated once.
+  const noise = randomBytes(40 * 1024 * 1024);
+  const message = /64 MB.*shorter range or smaller commits/;
+  beforeEach(async () => {
+    await writeFile(join(repo, "big.bin"), noise);
+  });
+
+  it("returns a JSON error naming the limit with --json, and plain text without it", async () => {
+    const asJson = await checkCommand({ action: "assess", cwd: repo, json: true }, { settings });
+    expect(asJson).toMatchObject({ code: 1, stderr: false });
+    expect(JSON.parse(asJson.output)).toEqual({ error: { code: "diff_too_large", limitBytes: 67108864, message: expect.stringMatching(message) } });
+    const plain = await checkCommand({ action: "assess", cwd: repo }, { settings });
+    expect(plain.code).toBe(1);
+    expect(plain.stderr).toBeUndefined();
+    expect(plain.output).toMatch(message);
+    expect(plain.output).not.toContain("{");
+  });
+
+  it("the CLI prints the JSON error on stdout and the plain one on stderr, both with exit 1", () => {
+    const tsx = fileURLToPath(new URL("../../node_modules/tsx/dist/cli.mjs", import.meta.url));
+    const cli = fileURLToPath(new URL("../../src/cli.ts", import.meta.url));
+    const run = (...flags: string[]) =>
+      spawnSync(process.execPath, [tsx, cli, "check", "assess", "--cwd", repo, ...flags], { encoding: "utf8", env: { ...process.env, HOME: home, USERPROFILE: home } });
+    const asJson = run("--json");
+    expect(asJson.status).toBe(1);
+    expect(asJson.stderr).toBe("");
+    expect(JSON.parse(asJson.stdout)).toMatchObject({ error: { code: "diff_too_large", limitBytes: 67108864 } });
+    const plain = run();
+    expect(plain.status).toBe(1);
+    expect(plain.stdout).toBe("");
+    expect(plain.stderr).toMatch(message);
+  });
+});
+
+describe("factory check other errors", () => {
+  it("stay plain text on the error stream with --json", async () => {
+    const r = await checkCommand({ action: "assess", cwd: repo, committedOnly: true, json: true }, { settings });
+    expect(r).toEqual({ code: 1, output: "--committed-only needs --base-ref <ref>: the commits after that ref are the change." });
   });
 });

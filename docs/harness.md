@@ -34,6 +34,9 @@ itself and ends in a pull request that the repository's checks review again.
 
 Checkpoint is also a command you can run yourself: `factory check assess` rates the current change, and
 `factory check review --lenses security,proof --reason "..." --consent yes` freezes it and prints one task per lens.
+Images (png, jpg, jpeg, gif, webp) stay in the list of changes, but their binary content is left out of the diff. If
+git's output for a change still passes 64 MB, the command stops with exit code 1 (assess a shorter range or smaller
+commits); with `--json` it prints `{"error":{"code":"diff_too_large","limitBytes":67108864,"message":"..."}}` on stdout.
 The command calls no AI: your agent runs its installed `check-*` subagents on those tasks, hands each JSON result back
 with `factory check capture --lens <lens> --file <result.json>`, and the command validates them and decides the
 outcome (`approved` and sealed, `correction_required` or `needs_decision`). A challenger round
