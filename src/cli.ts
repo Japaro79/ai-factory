@@ -209,7 +209,7 @@ async function main(): Promise<number> {
 
   if (command === "check") {
     const { checkCommand } = await import("./checkpoint/cli.ts");
-    const { code, output } = await checkCommand({
+    const { code, output, stderr } = await checkCommand({
       action: positionals[1],
       arg: positionals[2],
       cwd: resolve(values.cwd ?? process.cwd()),
@@ -228,7 +228,7 @@ async function main(): Promise<number> {
       criteria: values.criteria,
       json: values.json === true,
     });
-    if (output) (code === 1 ? console.error : console.log)(output);
+    if (output) ((stderr ?? code === 1) ? console.error : console.log)(output);
     return code;
   }
 
