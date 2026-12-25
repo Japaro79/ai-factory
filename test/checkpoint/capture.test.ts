@@ -191,6 +191,18 @@ describe("factory check confirm", () => {
     return (await run({ action: "capture", lens: "security" }, lensResult([finding()]))).body;
   }
 
+  it("never writes the content of a sensitive file to the confirmer's files", async () => {
+    await blocked();
+    await writeFile(join(repo, "server.key"), "hidden-value\n");
+    const t = (await run({ action: "confirm" })).body.tasks[0];
+    for (const file of [t.correctionFile, t.changeFile]) {
+      const text = await readFile(file, "utf8");
+      expect(text).toContain("diff --git a/server.key b/server.key");
+      expect(text).toContain("(content withheld from reviewers: sensitive file)");
+      expect(text).not.toContain("hidden-value");
+    }
+  });
+
   it("prints a confirmer task, and a captured fix seals the corrected change", async () => {
     const first = await blocked();
     expect(first.outcome).toBe("correction_required");

@@ -41,6 +41,9 @@ const MAX_PATHSPEC_CHARS = 16_000;
 const TOO_LARGE_NOTE = "(content not shown: named like an image, is not one, and is over the size limit for showing such files)\n";
 const NOT_UTF8_NOTE = "(content not checked: the file name is not valid UTF-8)\n";
 
+/** Fixed, so that no diff.noprefix or other prefix setting of the user changes the headers the paths are read from. */
+const PREFIXES = ["--src-prefix=a/", "--dst-prefix=b/"];
+
 /** One section per file. Only "\n" ends a line: file content may hold "\r" or U+2028 followed by a forged header. */
 const splitSections = (patch: string) => patch.split(/(?<=^|\n)(?=diff --git )/).filter(Boolean);
 const headerOf = (section: string) => section.slice(0, section.indexOf("\n"));
@@ -172,7 +175,7 @@ async function patchBetween(root: string, from: string, to: string, ...options: 
   // and GIT_ICASE_PATHSPECS=1 would let the pathspec of x.png also select X.PNG.
   const env = { GIT_LITERAL_PATHSPECS: "0", GIT_ICASE_PATHSPECS: "0" };
   const diff: Diff = (extra, pathspecs, old = from, now = to) =>
-    git(root, ["-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--submodule=short", ...options, ...extra, old, now, "--", ...pathspecs], env);
+    git(root, ["-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--submodule=short", ...PREFIXES, ...options, ...extra, old, now, "--", ...pathspecs], env);
   const [others, images] = await Promise.all([diff(["--text"], imagePathspecs("top,exclude,icase,glob")), diff([], imagePathspecs("top,icase,glob"))]);
   const list = (format: string[]) =>
     git(root, ["-c", "core.quotePath=false", "diff", "--no-ext-diff", "--no-textconv", "--no-renames", ...format, from, to, "--", ...imagePathspecs("top,icase,glob")], env);
@@ -266,6 +269,21 @@ interface PatchSection {
   added: string[];
 }
 
+const ESCAPES: Record<string, string> = { a: "\x07", b: "\b", t: "\t", n: "\n", v: "\v", f: "\f", r: "\r" };
+
+/** The path in a "--- " or "+++ " line, without its prefix. Git quotes, as in C, names with quotes, backslashes or control characters. */
+function headerPath(line: string): string | undefined {
+  // Git ends the line with a tab when the name has a space.
+  let name = line.slice(4).replace(/\t$/, "");
+  if (name.startsWith('"') && name.endsWith('"')) {
+    // Octal escapes are bytes of UTF-8, so the name is decoded as bytes.
+    const bytes = Buffer.from(name.slice(1, -1), "utf8").toString("latin1");
+    const raw = bytes.replace(/\\([0-7]{3}|.)/g, (_, e: string) => (e.length === 3 ? String.fromCharCode(parseInt(e, 8)) : (ESCAPES[e] ?? e)));
+    name = Buffer.from(raw, "latin1").toString("utf8");
+  }
+  return /^[ab]\//.test(name) ? name.slice(2) : undefined; // "/dev/null" for a side that does not exist
+}
+
 /**
  * Splits a unified diff into one section per file. Header lines are read only before the first hunk, so an added line
  * whose content starts with "++" is never taken for a file header.
@@ -279,8 +297,7 @@ export function splitPatch(patch: string): PatchSection[] {
       const line = raw.replace(/\r$/, "");
       if (!inHunk) {
         if (line.startsWith("@@")) inHunk = true;
-        else if (line.startsWith("+++ b/")) path = line.slice(6).replace(/\t$/, "");
-        else if (line.startsWith("--- a/") && path === undefined) path = line.slice(6).replace(/\t$/, "");
+        else if (line.startsWith("--- ") || line.startsWith("+++ ")) path = headerPath(line) ?? path;
         continue;
       }
       if (line.startsWith("@@")) continue;
@@ -304,7 +321,24 @@ export function isSensitivePath(path: string): boolean {
   );
 }
 
-/** Changed lines (additions plus deletions) and the diff between two frozen trees: the size of a correction. */
+/** The diff reviewers read: sensitive files keep their header but never their content, nor does a file whose path cannot be read. */
+function forReviewers(sections: PatchSection[]): string {
+  return sections
+    .map(({ path, text }) => {
+      const [header, ...hunks] = text.split(/\n(?=@@)/);
+      if (!hunks.length || (path !== undefined && !isSensitivePath(path))) return text;
+      return `${header!.trimEnd()}\n(content withheld from reviewers: sensitive file)\n`;
+    })
+    .join("");
+}
+
+/** One entry of `git diff --numstat -z`; the path is the rest of it, which may hold tabs. */
+function numstatEntry(entry: string): { added: string; deleted: string; path: string } {
+  const [added = "", deleted = "", ...path] = entry.split("\t");
+  return { added, deleted, path: path.join("\t") };
+}
+
+/** Changed lines (additions plus deletions) and the reviewers' diff between two frozen trees: the size of a correction. */
 export async function diffTrees(root: string, from: string, to: string): Promise<{ lines: number; patch: string; paths: string[] }> {
   const [numstat, patch] = await Promise.all([
     git(root, ["-c", "core.quotePath=false", "diff", "--numstat", "--no-renames", "-z", from, to]),
@@ -313,11 +347,11 @@ export async function diffTrees(root: string, from: string, to: string): Promise
   let lines = 0;
   const paths: string[] = [];
   for (const entry of numstat.split("\0").filter(Boolean)) {
-    const [a, d, path] = entry.split("\t");
+    const { added, deleted, path } = numstatEntry(entry);
     if (path) paths.push(path);
-    if (a !== "-") lines += Number(a) + Number(d);
+    if (added !== "-") lines += Number(added) + Number(deleted);
   }
-  return { lines, patch, paths };
+  return { lines, patch: forReviewers(splitPatch(patch)), paths };
 }
 
 export async function freezeCandidate(cwd: string, options: FreezeOptions = {}): Promise<Candidate> {
@@ -346,13 +380,9 @@ export async function freezeCandidate(cwd: string, options: FreezeOptions = {}):
 
   const sections = splitPatch(patch);
   const added = new Map(sections.filter((s) => s.path !== undefined).map((s) => [s.path!, s.added]));
-  // Reviewers see the diff; sensitive files keep their header but never their content.
-  const reviewPatch = sections
-    .map((s) => (s.path && isSensitivePath(s.path) ? `${s.text.split(/\n(?=@@)/)[0]!.trimEnd()}\n(content withheld from reviewers: sensitive file)\n` : s.text))
-    .join("");
   const changes: FileChange[] = [];
   for (const entry of numstat.split("\0").filter(Boolean)) {
-    const [a, d, path] = entry.split("\t");
+    const { added: a, deleted: d, path } = numstatEntry(entry);
     if (!path) continue;
     const binary = a === "-" && d === "-";
     const mode = modes.get(path);
@@ -371,5 +401,5 @@ export async function freezeCandidate(cwd: string, options: FreezeOptions = {}):
   }
 
   const identity = createHash("sha256").update(`${baseTree}:${candidateTree}`).digest("hex");
-  return { root, baseTree, candidateTree, identity, changes, patch: reviewPatch };
+  return { root, baseTree, candidateTree, identity, changes, patch: forReviewers(sections) };
 }
