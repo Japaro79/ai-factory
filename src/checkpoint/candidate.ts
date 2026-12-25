@@ -19,9 +19,9 @@ export class DiffTooLargeError extends Error {
   }
 }
 
-async function git(cwd: string, args: string[], env?: NodeJS.ProcessEnv): Promise<string> {
+async function git(cwd: string, args: string[], env?: NodeJS.ProcessEnv, maxBuffer = MAX_GIT_OUTPUT): Promise<string> {
   try {
-    const { stdout } = await run("git", args, { cwd, env: env ? { ...process.env, ...env } : process.env, maxBuffer: MAX_GIT_OUTPUT });
+    const { stdout } = await run("git", args, { cwd, env: env ? { ...process.env, ...env } : process.env, maxBuffer });
     return stdout;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") throw new DiffTooLargeError();
@@ -321,13 +321,48 @@ export function isSensitivePath(path: string): boolean {
   );
 }
 
-/** The diff reviewers read: sensitive files keep their header but never their content, nor does a file whose path cannot be read. */
-function forReviewers(sections: PatchSection[]): string {
+/** The empty blob, in git's two hash formats: an empty sensitive file is not the original of every empty file. */
+const EMPTY_BLOBS = ["e69de29bb2d1d6434b8b29ae775ad8c2e48c5391", "473a0f4c3be8a93681a267e3b1e9a7dcda1185436fe141f7749120a303721813"];
+
+/**
+ * The files changed between two trees whose old or new content is exactly that of a sensitive file, with that file's
+ * path: a renamed or copied key. The sensitive file may be in either tree, changed or not, or in one of `others`.
+ */
+async function sensitiveCopies(root: string, from: string, to: string, others: string[]): Promise<Map<string, string>> {
+  const originals = new Map<string, string>();
+  // Every file of the repository, changed or not, so this list has no size limit of its own.
+  const list = (tree: string) => git(root, ["ls-tree", "-r", "-z", "--full-tree", tree], undefined, Infinity);
+  for (const listing of await Promise.all([...new Set([from, to, ...others])].map(list))) {
+    for (const entry of listing.split("\0")) {
+      // "<mode> <type> <id>\t<path>"
+      const tab = entry.indexOf("\t");
+      const path = entry.slice(tab + 1);
+      const id = entry.slice(0, tab).split(" ")[2];
+      if (id && isSensitivePath(path) && !EMPTY_BLOBS.includes(id) && !originals.has(id)) originals.set(id, path);
+    }
+  }
+  const copies = new Map<string, string>();
+  if (!originals.size) return copies;
+  const raw = (await git(root, ["diff", "--no-ext-diff", "--no-renames", "--raw", "-z", "--no-abbrev", from, to])).split("\0");
+  for (let i = 0; i + 1 < raw.length; i += 2) {
+    const id = raw[i]!.split(" ").slice(2, 4).find((blob) => originals.has(blob));
+    if (id) copies.set(raw[i + 1]!, originals.get(id)!);
+  }
+  return copies;
+}
+
+/**
+ * The diff reviewers read: sensitive files and their exact copies keep their header but never their content, nor does a
+ * file whose path cannot be read. A copy names its original, so that code cannot be hidden by a copy without a trace.
+ */
+function forReviewers(sections: PatchSection[], copies: Map<string, string>): string {
   return sections
     .map(({ path, text }) => {
       const [header, ...hunks] = text.split(/\n(?=@@)/);
-      if (!hunks.length || (path !== undefined && !isSensitivePath(path))) return text;
-      return `${header!.trimEnd()}\n(content withheld from reviewers: sensitive file)\n`;
+      const original = path === undefined || isSensitivePath(path) ? undefined : copies.get(path);
+      if (!hunks.length || (path !== undefined && !isSensitivePath(path) && original === undefined)) return text;
+      const reason = original === undefined ? "sensitive file" : `its old or new content is that of a sensitive file, ${JSON.stringify(original)}`;
+      return `${header!.trimEnd()}\n(content withheld from reviewers: ${reason})\n`;
     })
     .join("");
 }
@@ -338,11 +373,15 @@ function numstatEntry(entry: string): { added: string; deleted: string; path: st
   return { added, deleted, path: path.join("\t") };
 }
 
-/** Changed lines (additions plus deletions) and the reviewers' diff between two frozen trees: the size of a correction. */
-export async function diffTrees(root: string, from: string, to: string): Promise<{ lines: number; patch: string; paths: string[] }> {
-  const [numstat, patch] = await Promise.all([
+/**
+ * Changed lines (additions plus deletions) and the reviewers' diff between two frozen trees: the size of a correction.
+ * Copies of the sensitive files of `others` are withheld too.
+ */
+export async function diffTrees(root: string, from: string, to: string, others: string[] = []): Promise<{ lines: number; patch: string; paths: string[] }> {
+  const [numstat, patch, copies] = await Promise.all([
     git(root, ["-c", "core.quotePath=false", "diff", "--numstat", "--no-renames", "-z", from, to]),
     patchBetween(root, from, to),
+    sensitiveCopies(root, from, to, others),
   ]);
   let lines = 0;
   const paths: string[] = [];
@@ -351,10 +390,11 @@ export async function diffTrees(root: string, from: string, to: string): Promise
     if (path) paths.push(path);
     if (added !== "-") lines += Number(added) + Number(deleted);
   }
-  return { lines, patch: forReviewers(splitPatch(patch)), paths };
+  return { lines, patch: forReviewers(splitPatch(patch), copies), paths };
 }
 
-export async function freezeCandidate(cwd: string, options: FreezeOptions = {}): Promise<Candidate> {
+/** `others`: more trees whose sensitive files must not reach the reviewers through a copy. */
+export async function freezeCandidate(cwd: string, options: FreezeOptions = {}, others: string[] = []): Promise<Candidate> {
   if (options.committedOnly && !options.baseRef) throw new Error("--committed-only needs --base-ref <ref>: the commits after that ref are the change.");
   const root = (await git(cwd, ["rev-parse", "--show-toplevel"])).trim();
   const baseTree = options.baseRef || (await hasCommits(root)) ? (await git(root, ["rev-parse", `${options.baseRef ?? "HEAD"}^{tree}`])).trim() : await emptyTree(root);
@@ -367,7 +407,12 @@ export async function freezeCandidate(cwd: string, options: FreezeOptions = {}):
 
   const diff = (...args: string[]) =>
     git(root, ["-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", ...args, baseTree, candidateTree]);
-  const [numstat, raw, patch] = await Promise.all([diff("--numstat", "-z"), diff("--raw", "-z"), patchBetween(root, baseTree, candidateTree, "--unified=3")]);
+  const [numstat, raw, patch, copies] = await Promise.all([
+    diff("--numstat", "-z"),
+    diff("--raw", "-z"),
+    patchBetween(root, baseTree, candidateTree, "--unified=3"),
+    sensitiveCopies(root, baseTree, candidateTree, others),
+  ]);
 
   const modes = new Map<string, { oldMode: string; newMode: string }>();
   const rawParts = raw.split("\0");
@@ -401,5 +446,5 @@ export async function freezeCandidate(cwd: string, options: FreezeOptions = {}):
   }
 
   const identity = createHash("sha256").update(`${baseTree}:${candidateTree}`).digest("hex");
-  return { root, baseTree, candidateTree, identity, changes, patch: forReviewers(sections) };
+  return { root, baseTree, candidateTree, identity, changes, patch: forReviewers(sections, copies) };
 }

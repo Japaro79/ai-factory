@@ -635,6 +635,33 @@ describe("sensitive files", () => {
     }
   });
 
+  const COPY = '(content withheld from reviewers: its old or new content is that of a sensitive file, "server.key")\n';
+  const KEY: [string, string] = [`${OLD}\n`, "server.key"];
+  it.each<[string, [string, string][], [string, string][]]>([
+    ["renamed to an ordinary name", [KEY], [[KEY[0], "server.txt"]]],
+    ["copied while the original stays", [KEY], [KEY, [KEY[0], "server.txt"]]],
+    ["renamed from an ordinary name", [[KEY[0], "server.txt"]], [KEY]],
+    ["whose old copy is edited", [KEY, [KEY[0], "server.txt"]], [KEY, [`${OLD}\nmore\n`, "server.txt"]]],
+    ["renamed to a name git quotes", [KEY], [[KEY[0], 'server"\t.txt']]],
+    ["with a NUL byte, renamed to an image", [[`\0${OLD}\n`, "server.key"]], [[`\0${OLD}\n`, "server.png"]]],
+  ])("withholds the exact copy of a sensitive file %s, and names the original", async (_, before, after) => {
+    const { patches } = await reviewTrees(await tree([...before, ["one()\n", "a.ts"]]), await tree([...after, ["two()\n", "a.ts"]]));
+    for (const patch of patches) {
+      expect(count(patch, COPY)).toBe(1);
+      expect(patch).toContain("+two()\n");
+      expect(patch).not.toMatch(/hidden-value/);
+    }
+  });
+
+  it("does not take an empty sensitive file for the original of every empty file", async () => {
+    const env: [string, string] = ["", ".env"];
+    const { patches } = await reviewTrees(await tree([env, ["", "a.ts"]]), await tree([env, ["visible()\n", "a.ts"]]));
+    for (const patch of patches) {
+      expect(patch).toContain("+visible()\n");
+      expect(patch).not.toContain("content withheld");
+    }
+  });
+
   it("withholds a sensitive file from a correction, which still counts its lines", async () => {
     await writeFile(join(repo, ".env"), `${OLD}\n`);
     const before = await freezeCandidate(repo);

@@ -203,6 +203,46 @@ describe("factory check confirm", () => {
     }
   });
 
+  it.each([
+    ["the base", true],
+    ["the reviewed change", false],
+  ])("never writes a copy of a sensitive file that only %s had to the confirmer's files", async (_, inBase) => {
+    await writeFile(join(repo, "server.key"), "hidden-value\n");
+    if (inBase) {
+      git("add", "server.key");
+      git("commit", "-q", "-m", "key");
+      await rm(join(repo, "server.key"));
+    }
+    await blocked();
+    await rm(join(repo, "server.key"), { force: true });
+    await writeFile(join(repo, "server.txt"), "hidden-value\n");
+    const t = (await run({ action: "confirm" })).body.tasks[0];
+    for (const file of [t.correctionFile, t.changeFile]) {
+      const text = await readFile(file, "utf8");
+      expect(text).toContain("diff --git a/server.txt b/server.txt");
+      expect(text).toContain('that of a sensitive file, "server.key")');
+      expect(text).not.toContain("hidden-value");
+    }
+  });
+
+  it("never writes a copied key to the confirmer's files when the reviewed change was committed before the fix", async () => {
+    await writeFile(join(repo, "server.key"), "hidden-value\n");
+    git("add", "server.key");
+    git("commit", "-q", "-m", "key");
+    await rm(join(repo, "server.key"));
+    await writeFile(join(repo, "server.txt"), "hidden-value\n");
+    await blocked();
+    git("add", "-A");
+    git("commit", "-q", "-m", "reviewed change");
+    await rm(join(repo, "server.txt"));
+    const t = (await run({ action: "confirm" })).body.tasks[0];
+    for (const file of [t.correctionFile, t.changeFile]) {
+      const text = await readFile(file, "utf8");
+      expect(text).toContain('that of a sensitive file, "server.key")');
+      expect(text).not.toContain("hidden-value");
+    }
+  });
+
   it("prints a confirmer task, and a captured fix seals the corrected change", async () => {
     const first = await blocked();
     expect(first.outcome).toBe("correction_required");
