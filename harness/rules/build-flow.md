@@ -28,7 +28,7 @@ describe it.
    goes through the public interface. A new or changed command, option or message updates its help text and docs. Tick a
    task only after its outcome and checks were observed; update the document and its memory copy after each task. Commit
    work units on the feature branch (branch first when on the default branch) in reviewable slices of about 400 authored
-   changed lines of production code, tests and docs with their behavior, with a Conventional Commit message and the
+   changed lines of production code, each with its tests and docs, with a Conventional Commit message and the
    commit recorded in the document. A unit whose Risk line names a high-risk item gets its own commit; the last slice
    closes the feature. Push, pull requests and merges stay the user's decisions.
 7. **Close.** Report the verified outcome, every failed, skipped or pending check, and the next step. End every code

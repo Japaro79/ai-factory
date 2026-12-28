@@ -30,7 +30,7 @@ It shapes how you talk to the user, never what you build. Generated technical ar
 UI copy, docs, tests, commit messages, PR descriptions) are in English with neutral professional wording, unless the
 user explicitly asks for another language or the project's own convention requires it. Spanish artifacts, when
 requested, use neutral professional Spanish unless a regional variant is asked for. Public comments follow the language
-of their target context. Re-check these rules before writing any artifact.
+of their target context.
 
 ## Language
 

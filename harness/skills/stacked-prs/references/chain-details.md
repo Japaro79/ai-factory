@@ -57,7 +57,7 @@ Add it to the repository's PR template; never replace required sections.
 | Base | `<target branch>` |
 | Depends on | <PR, issue or "None"> |
 | Follow-up | <next PR or "None"> |
-| Review budget | <changed lines> / 400 |
+| Review budget | <production lines changed> / about 400, or the repository's limit |
 | Starts at | <branch, PR or state it builds on> |
 | Ends with | <the standalone result this PR delivers> |
 
@@ -91,7 +91,8 @@ gh pr create --base feat/my-feature-01-core --title "feat(scope): next focused s
 
 ## For reviewers
 
-- Ask for a split when a PR passes 400 changed lines without `size:exception`.
+- Suggest a split when a PR passes about 400 production lines without saying why, or the repository's own limit without
+  its exception.
 - Suggest a feature-branch chain when the work must come together before `main`.
 - Suggest stacked PRs when each slice can merge on its own.
 - Review each child against its immediate parent; a diff with other slices in it is a branching bug.

@@ -62,7 +62,7 @@ unavailable. An unavailable or failed assessment never lowers the tier: report t
 When creating the document, forecast authored changed lines (additions plus deletions; tests, docs and generated
 files excluded) from the task list, and keep a running count from work-unit commits. Pick one strategy per feature:
 `ask-on-risk` (default), `auto-chain`, `single-pr` or `exception-ok`. When the forecast or the count passes about 400
-lines, apply it before the next commit: `ask-on-risk` asks once for the chain strategy (`stacked-to-main` or
-`feature-branch-chain`); `auto-chain` asks only for a missing chain strategy and slices on its own. Remember both
+lines, apply it before the next commit: `ask-on-risk` asks once whether to split, with which chain strategy
+(`stacked-to-main` or `feature-branch-chain`), or to keep one PR and say why; `auto-chain` asks only for a missing chain strategy and slices on its own. Remember both
 choices and record slice boundaries (which commits each PR holds) in the document. Resolve the `commit-slices` and
 `stacked-prs` skills from the skill index before planning or creating a pull request; never hard-code their paths.

@@ -55,6 +55,24 @@ describe("renderAgents", () => {
     expect(confirmer).not.toContain("on_topic");
     for (const a of agents) expect(a.body.toLowerCase()).not.toMatch(/gentle|engram|judgment day/);
   });
+
+  it("gives CodeGraph rules only to agents that may look past their change file, and never the main session's setup steps", async () => {
+    for (const a of await renderAgents()) {
+      if (a.name.startsWith("check-")) expect(a.body, a.name).not.toMatch(/codegraph/i);
+      else expect(a.body, a.name).toContain("## CodeGraph first");
+      expect(a.body, a.name).not.toContain("codegraph init --cwd");
+      expect(a.body, a.name).toContain("## Remote access needs its own permission");
+    }
+  });
+
+  it("asks the crossfire reviewers for JSON alone; only the fixer reports how skills were resolved", async () => {
+    const body = Object.fromEntries((await renderAgents()).map((a) => [a.name, a.body]));
+    for (const name of ["crossfire-a", "crossfire-b"]) {
+      expect(body[name], name).toContain("Return one JSON object and no prose");
+      expect(body[name], name).not.toContain("Skill resolution:");
+    }
+    expect(body["crossfire-fixer"]).toContain("Skill resolution:");
+  });
 });
 
 describe("planHarness", () => {

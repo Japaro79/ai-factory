@@ -12,8 +12,10 @@ does not by itself tell you its policy.
 
 ## Rules
 
-Before reading anything on the target host, get explicit permission for the exact destination, the operation and the
-credential or session; never probe stored credentials. Once allowed, reuse fresh evidence about the target's policy,
+Reading the destination repository's policy, issues, labels and checks with the `gh` session the user already signed in
+to needs no separate permission. Get explicit permission for the exact destination, operation and credential before
+any write, before using another credential or session, and before reaching any other host; never probe stored
+credentials. Reuse fresh evidence about the target's policy,
 default branch, related issue, labels and current checks. Commit, push, PR creation, merge, chain strategy, size
 exceptions and Checkpoint consent stay the user's decisions.
 

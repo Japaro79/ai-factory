@@ -105,15 +105,18 @@ async function listFiles(dir: string): Promise<string[]> {
   return files;
 }
 
-/** The shared rules every subagent carries, after its own instructions. */
-async function agentTail(dir: string): Promise<string> {
-  const parts = await Promise.all(["agent-basics", "codegraph", "remote-access"].map((n) => readAsset(join(dir, "rules", `${n}.md`))));
+/**
+ * The shared rules every subagent carries, after its own instructions. Checkpoint agents judge only their change file, so
+ * they get no CodeGraph rules; the others get the delegated-worker version, never the main session's index setup.
+ */
+async function agentTail(dir: string, codegraph: boolean): Promise<string> {
+  const parts = await Promise.all(["agent-basics", ...(codegraph ? ["codegraph-agents"] : []), "remote-access"].map((n) => readAsset(join(dir, "rules", `${n}.md`))));
   return parts.map((p) => p.trim()).join("\n\n");
 }
 
 /** Every subagent the harness ships, rendered once and then written in each agent's own format. */
 export async function renderAgents(harnessDir: string = HARNESS_DIR): Promise<AgentDef[]> {
-  const tail = await agentTail(harnessDir);
+  const [tail, checkTail] = await Promise.all([agentTail(harnessDir, true), agentTail(harnessDir, false)]);
   const expand = async (text: string) => {
     let out = text;
     for (const m of text.matchAll(/\{\{include:([^}]+)\}\}/g)) {
@@ -133,13 +136,13 @@ export async function renderAgents(harnessDir: string = HARNESS_DIR): Promise<Ag
       name: `check-${lens}`,
       description: `Checkpoint ${title} lens: reviews one frozen change from that angle only and returns findings; read-only.`,
       access: "read",
-      body: `${reviewer}\n\n${await check(`lenses/${lens}.md`)}\n\n${tail}`,
+      body: `${reviewer}\n\n${await check(`lenses/${lens}.md`)}\n\n${checkTail}`,
     });
   }
   agents.push(
-    { name: "check-challenger", description: "Checkpoint challenger: tries to refute inferential severe findings with counter-evidence; read-only.", access: "read", body: `${await check("challenger.md")}\n\n${tail}` },
-    { name: "check-confirmer", description: "Checkpoint confirmer: checks the one allowed correction against its blockers only; read-only.", access: "read", body: `${await check("confirmer.md")}\n\n${tail}` },
-    { name: "check-gate", description: "Commit gate: checks one staged change against the repository's rules before a commit; read-only.", access: "read", body: `${await check("gate.md")}\n\n${tail}` },
+    { name: "check-challenger", description: "Checkpoint challenger: tries to refute inferential severe findings with counter-evidence; read-only.", access: "read", body: `${await check("challenger.md")}\n\n${checkTail}` },
+    { name: "check-confirmer", description: "Checkpoint confirmer: checks the one allowed correction against its blockers only; read-only.", access: "read", body: `${await check("confirmer.md")}\n\n${checkTail}` },
+    { name: "check-gate", description: "Commit gate: checks one staged change against the repository's rules before a commit; read-only.", access: "read", body: `${await check("gate.md")}\n\n${checkTail}` },
   );
   return agents;
 }

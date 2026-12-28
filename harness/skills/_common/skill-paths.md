@@ -47,7 +47,9 @@ Subagents report `skill_resolution`:
 - `fallback-path`: loaded an explicit path outside the index.
 - `none`: loaded no skills.
 
-Anything other than `paths-injected` means the delegator re-reads the index before its next delegation.
+Workers that must return strict JSON do not report it (the `check-*` agents and the `crossfire` reviewers).
+
+Any reported value other than `paths-injected` means the delegator re-reads the index before its next delegation.
 
 ## After a compaction
 
