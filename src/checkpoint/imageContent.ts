@@ -9,7 +9,7 @@ const SNIFF_BYTES = 8000;
  */
 export function isRealImage(prefix: Buffer): boolean {
   const head = prefix.subarray(0, 12).toString("latin1");
-  const signature = /^(\x89PNG\r\n\x1a\n|\xff\xd8\xff|GIF8[79]a|RIFF[\s\S]{4}WEBP)/.test(head);
+  const signature = /^(\x89PNG\r\n\x1a\n|\xff\xd8\xff|GIF8[79]a|RIFF[\s\S]{4}WEBP|[\s\S]{4}ftyp(avif|avis|hei[cx]|mif1)|BM[\s\S]{4}\0{4}|II\*\0|MM\0\*)/.test(head);
   return signature && prefix.subarray(0, SNIFF_BYTES).includes(0);
 }
 

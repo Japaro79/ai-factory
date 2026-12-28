@@ -270,7 +270,7 @@ interface PatchSection {
  * Splits a unified diff into one section per file. Header lines are read only before the first hunk, so an added line
  * whose content starts with "++" is never taken for a file header.
  */
-function splitPatch(patch: string): PatchSection[] {
+export function splitPatch(patch: string): PatchSection[] {
   return splitSections(patch).map((text) => {
     let path: string | undefined;
     let inHunk = false;

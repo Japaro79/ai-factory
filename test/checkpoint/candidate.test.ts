@@ -264,6 +264,29 @@ const commit = () => {
   git("commit", "-q", "-m", "next");
 };
 
+describe("real images in a format other than their extension", () => {
+  it.each([
+    ["AVIF", Buffer.from("0000001c667479706176696600000000", "hex")],
+    ["HEIC", Buffer.from("0000001c667479706865696300000000", "hex")],
+    ["BMP", Buffer.from("424d36100e000000000036000000", "hex")],
+    ["TIFF", Buffer.from("49492a0008000000", "hex")],
+  ])("keeps the bytes of a real %s out of the diff", async (_, signature) => {
+    await writeFile(join(repo, "photo.jpg"), Buffer.concat([signature, Buffer.from("\nimage-bytes\n")]));
+    git("add", ".");
+    git("commit", "-q", "-m", "photo");
+    const { patch } = await freezeCandidate(repo, { baseRef: "HEAD~1", committedOnly: true });
+    expect(patch).toContain("b/photo.jpg differ");
+    expect(patch).not.toContain("image-bytes");
+  });
+
+  it("still shows code that only starts with the letters BM", async () => {
+    await writeFile(join(repo, "photo.png"), "BMI = weight\0\n");
+    git("add", ".");
+    git("commit", "-q", "-m", "code");
+    expect((await freezeCandidate(repo, { baseRef: "HEAD~1", committedOnly: true })).patch).toContain("+BMI = weight");
+  });
+});
+
 describe("files disguised as images", () => {
   const NOT_SHOWN = "(content not shown: named like an image, is not one, and is over the size limit for showing such files)\n";
   const put = async (name: string, content: string | Buffer) => {

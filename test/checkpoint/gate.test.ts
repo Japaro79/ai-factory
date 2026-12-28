@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { gateCommand, type GateArgs } from "../../src/checkpoint/cli.ts";
-import { GATE_SKIP_ENV, initGate, runGate } from "../../src/checkpoint/gate.ts";
+import { GATE_SKIP_ENV, initGate, reviewGate, runGate } from "../../src/checkpoint/gate.ts";
 import { CheckStore } from "../../src/checkpoint/store.ts";
 
 let repo: string;
@@ -53,6 +53,35 @@ async function stageAndReview(content = "export const a = 2;\n") {
   expect(r.code).toBe(2);
   return r;
 }
+
+describe("the gate reviewer's diff", () => {
+  it.each([
+    ["a.ts", "\r"],
+    ["a.ts", "\u2028"],
+    ["x.png", "\r"],
+  ])("holds all of %s when its content forges a diff header after %j", async (name, separator) => {
+    await writeFile(join(repo, name), `${name === "x.png" ? "\0" : ""}ok()\n// ${separator}diff --git a/zz b/zz\nlast();\n`);
+    git("add", name);
+    const outcome = await reviewGate(repo);
+    if (outcome.outcome !== "gate_pending") throw new Error(outcome.outcome);
+    expect(await readFile(outcome.task.changeFile, "utf8")).toContain("+last();\n");
+  });
+
+  it("still leaves out the files the config excludes and names a real image", async () => {
+    await mkdir(join(repo, ".factory"), { recursive: true });
+    await writeFile(join(repo, ".factory", "gate.json"), JSON.stringify({ files: ["*"], exclude: ["skip.ts", "gate.json"] }));
+    await writeFile(join(repo, "a.ts"), "export const a = 2;\n");
+    await writeFile(join(repo, "skip.ts"), "left out\n");
+    await writeFile(join(repo, "real.png"), Buffer.from("\x89PNG\r\n\x1a\n\0pixels\n", "latin1"));
+    git("add", ".");
+    const outcome = await reviewGate(repo);
+    if (outcome.outcome !== "gate_pending") throw new Error(outcome.outcome);
+    const text = await readFile(outcome.task.changeFile, "utf8");
+    expect(text).toContain("+export const a = 2;");
+    expect(text).toContain("b/real.png differ");
+    expect(text).not.toContain("left out");
+  });
+});
 
 const passed = (nonce: string) => ({ nonce, status: "passed", violations: [] });
 const failed = (nonce: string) => ({ nonce, status: "failed", violations: [{ location: "a.ts:2", rule: "console.log in production code", issue: "debug output left in" }] });
