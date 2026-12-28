@@ -286,6 +286,16 @@ describe("real images in a format other than their extension", () => {
     expect((await freezeCandidate(repo, { baseRef: "HEAD~1", committedOnly: true })).patch).toContain("+BMI = weight");
   });
 });
+/** A tree built straight from blobs, for names the file system cannot hold. */
+const tree = async (entries: [string | Buffer, string][]) => {
+  let input = Buffer.alloc(0);
+  for (const [content, name] of entries) {
+    await writeFile(join(home, "blob"), content);
+    const id = git("hash-object", "-w", join(home, "blob"));
+    input = Buffer.concat([input, Buffer.from(`100644 blob ${id}\t${name}\0`, "latin1")]);
+  }
+  return execFileSync("git", ["mktree", "-z", "--missing"], { cwd: repo, input, encoding: "utf8" }).trim();
+};
 
 describe("files disguised as images", () => {
   const NOT_SHOWN = "(content not shown: named like an image, is not one, and is over the size limit for showing such files)\n";
@@ -479,16 +489,6 @@ describe("files disguised as images", () => {
     }
   });
 
-  /** A tree built straight from blobs, for names the file system cannot hold. */
-  const tree = async (entries: [string | Buffer, string][]) => {
-    let input = Buffer.alloc(0);
-    for (const [content, name] of entries) {
-      await writeFile(join(home, "blob"), content);
-      const id = git("hash-object", "-w", join(home, "blob"));
-      input = Buffer.concat([input, Buffer.from(`100644 blob ${id}\t${name}\0`, "latin1")]);
-    }
-    return execFileSync("git", ["mktree", "-z", "--missing"], { cwd: repo, input, encoding: "utf8" }).trim();
-  };
   const NOT_UTF8 = "(content not checked: the file name is not valid UTF-8)\n";
 
   it("never shows a file whose name is not UTF-8, and says it was not checked", { timeout: 10_000 }, async () => {
@@ -559,5 +559,121 @@ describe("files disguised as images", () => {
       expect(c.patch).not.toContain("content withheld");
       expect(c.changes[0]!.addedLines).toContain("visible-after");
     }
+  });
+});
+
+describe("sensitive files", () => {
+  const WITHHELD = "(content withheld from reviewers: sensitive file)\n";
+  const OLD = "old-hidden-value";
+  const NEW = "new-hidden-value";
+  /** The change between two trees, as a review freezes it and as a correction shows it. */
+  const reviewTrees = async (from: string, to: string) => {
+    const base = git("commit-tree", from, "-m", "base");
+    git("update-ref", "HEAD", git("commit-tree", to, "-p", base, "-m", "next"));
+    const c = await freezeCandidate(repo, { baseRef: base, committedOnly: true });
+    const d = await diffTrees(repo, from, to);
+    return { c, d, patches: [c.patch, d.patch] };
+  };
+
+  it.each([
+    ["a quote", 'a"b.pem'],
+    ["a tab", "a\tb.pem"],
+    ["a newline", "a\nb.pem"],
+    ["a backslash", "a\\b.pem"],
+    ["a control character", "a\x01b.pem"],
+    ["a space", "a b.pem"],
+    ["a forged hunk", "id_rsa\n@@ -1 +1 @@"],
+    ["a backslash before digits", "\\101.pem"],
+    ["quotes at both ends", '"q".pem'],
+    ["bytes that are not UTF-8", '\xff"q.pem'],
+    ["a quote and accented letters", Buffer.from('\u00f1"b.pem').toString("latin1")],
+  ])("withholds a file whose name has %s, added, changed or deleted, and still assesses its lines", async (_, name) => {
+    const path = Buffer.from(name, "latin1").toString("utf8");
+    const [none, old, next] = [await tree([]), await tree([[`${OLD}\n`, name]]), await tree([[`${NEW}\n`, name]])];
+    for (const [from, to, added] of [
+      [none, old, [OLD]],
+      [old, next, [NEW]],
+      [old, none, []],
+    ] as [string, string, string[]][]) {
+      const { c, d, patches } = await reviewTrees(from, to);
+      for (const patch of patches) {
+        expect(patch).toContain("diff --git ");
+        expect(count(patch, WITHHELD)).toBe(1);
+        expect(patch).not.toMatch(/hidden-value/);
+      }
+      expect(c.changes.map((x) => [x.path, x.addedLines])).toEqual([[path, added]]);
+      expect(d.paths).toEqual([path]);
+    }
+  });
+
+  it("still shows an ordinary file whose name git quotes, with its lines assessed", async () => {
+    const { c, patches } = await reviewTrees(await tree([]), await tree([["visible()\n", 'a"b.ts']]));
+    for (const patch of patches) expect(patch).toContain("+visible()\n");
+    expect(c.changes[0]).toMatchObject({ path: 'a"b.ts', addedLines: ["visible()"] });
+  });
+
+  it.each([
+    ["diff.noprefix", "true"],
+    ["diff.mnemonicPrefix", "true"],
+    ["diff.srcPrefix", "old/"],
+    ["diff.dstPrefix", "new/"],
+  ])("withholds a sensitive file and gives the same diff when %s is set", async (key, value) => {
+    await writeFile(join(repo, "server.key"), `${NEW}\n`);
+    await writeFile(join(repo, "a.ts"), "export const a = 2;\n");
+    const read = async () => {
+      const c = await freezeCandidate(repo);
+      return { c, d: await diffTrees(repo, c.baseTree, c.candidateTree) };
+    };
+    const plain = await read();
+    git("config", key, value);
+    const configured = await read();
+    expect(configured).toEqual(plain);
+    for (const patch of [configured.c.patch, configured.d.patch]) {
+      expect(patch).toContain("+export const a = 2;\n");
+      expect(count(patch, WITHHELD)).toBe(1);
+      expect(patch).not.toContain(NEW);
+    }
+  });
+
+  const COPY = '(content withheld from reviewers: its old or new content is that of a sensitive file, "server.key")\n';
+  const KEY: [string, string] = [`${OLD}\n`, "server.key"];
+  it.each<[string, [string, string][], [string, string][]]>([
+    ["renamed to an ordinary name", [KEY], [[KEY[0], "server.txt"]]],
+    ["copied while the original stays", [KEY], [KEY, [KEY[0], "server.txt"]]],
+    ["renamed from an ordinary name", [[KEY[0], "server.txt"]], [KEY]],
+    ["whose old copy is edited", [KEY, [KEY[0], "server.txt"]], [KEY, [`${OLD}\nmore\n`, "server.txt"]]],
+    ["renamed to a name git quotes", [KEY], [[KEY[0], 'server"\t.txt']]],
+    ["with a NUL byte, renamed to an image", [[`\0${OLD}\n`, "server.key"]], [[`\0${OLD}\n`, "server.png"]]],
+  ])("withholds the exact copy of a sensitive file %s, and names the original", async (_, before, after) => {
+    const { patches } = await reviewTrees(await tree([...before, ["one()\n", "a.ts"]]), await tree([...after, ["two()\n", "a.ts"]]));
+    for (const patch of patches) {
+      expect(count(patch, COPY)).toBe(1);
+      expect(patch).toContain("+two()\n");
+      expect(patch).not.toMatch(/hidden-value/);
+    }
+  });
+
+  it("does not take an empty sensitive file for the original of every empty file", async () => {
+    const env: [string, string] = ["", ".env"];
+    const { patches } = await reviewTrees(await tree([env, ["", "a.ts"]]), await tree([env, ["visible()\n", "a.ts"]]));
+    for (const patch of patches) {
+      expect(patch).toContain("+visible()\n");
+      expect(patch).not.toContain("content withheld");
+    }
+  });
+
+  it("withholds a sensitive file from a correction, which still counts its lines", async () => {
+    await writeFile(join(repo, ".env"), `${OLD}\n`);
+    const before = await freezeCandidate(repo);
+    await writeFile(join(repo, ".env"), `${NEW}\n`);
+    await writeFile(join(repo, "a.ts"), "export const a = 2;\n");
+    const after = await freezeCandidate(repo);
+    const d = await diffTrees(repo, before.candidateTree, after.candidateTree);
+    expect(d.lines).toBe(4);
+    expect(d.paths).toEqual([".env", "a.ts"]);
+    expect(d.patch).toContain("diff --git a/.env b/.env\n");
+    expect(d.patch).toContain("+export const a = 2;\n");
+    expect(count(d.patch, WITHHELD)).toBe(1);
+    expect(d.patch).not.toMatch(/hidden-value/);
   });
 });

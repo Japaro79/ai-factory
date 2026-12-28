@@ -34,6 +34,11 @@ itself and ends in a pull request that the repository's checks review again.
 
 Checkpoint is also a command you can run yourself: `factory check assess` rates the current change, and
 `factory check review --lenses security,proof --reason "..." --consent yes` freezes it and prints one task per lens.
+The diffs given to Checkpoint and gate reviewers, corrections included, never hold the content of sensitive files (`.env`
+and `.env.*`, private keys and certificates, `credentials`, anything under a `secrets` folder): only the file's header.
+The same goes for an exact copy, as git stores it, of one that is in the versions being compared, a rename included, and
+the diff names the original. A copy with any edit is shown, and so is a copy of a file that is not in those versions, such
+as a `.env` that git ignores.
 Images (png, jpg, jpeg, gif, webp) stay in the list of changes, but the binary content of a real image (a known image
 signature and a NUL byte) is left out of the diff. A file only named like one that git would hide is shown as text,
 unless its path is sensitive or its name is not valid UTF-8 (the diff then says it was not checked). When only its old or

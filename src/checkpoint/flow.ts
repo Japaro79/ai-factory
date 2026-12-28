@@ -155,6 +155,8 @@ interface PendingReview {
 
 interface OpenCorrection {
   identity: string;
+  /** The base that was reviewed; absent in a correction opened before it was kept. */
+  baseTree?: string;
   candidateTree: string;
   options: FreezeOptions;
   lenses: LensName[];
@@ -497,6 +499,7 @@ async function decide(store: CheckStore, p: PendingReview, verdicts?: Array<{ id
     const budget = correctionBudget(p.changedLines);
     const open: OpenCorrection = {
       identity: p.identity,
+      ...(p.baseTree ? { baseTree: p.baseTree } : {}),
       candidateTree: p.candidateTree,
       options: p.options,
       lenses: p.lenses,
@@ -634,9 +637,12 @@ export async function confirm(cwd: string, store: CheckStore): Promise<ReviewOut
   if (!open) throw await missing(store, NO_CORRECTION);
   // One correction only: it is used up once a confirmer result is captured or the budget is exceeded. A confirmer
   // that fails or returns an invalid result keeps it open, so a transient error never costs the user their correction.
-  const corrected = await freezeCandidate(cwd, open.options);
+  // A copy of a sensitive file may come from a tree that a diff does not compare: the reviewed change, or its base, which
+  // is no longer the current one when the reviewed change was committed.
+  const reviewed = [open.candidateTree, ...(open.baseTree ? [open.baseTree] : [])];
+  const corrected = await freezeCandidate(cwd, open.options, reviewed);
   const base = { identity: corrected.identity, lenses: open.lenses, corrects: open.identity, advisories: open.advisories };
-  const correction = await diffTrees(corrected.root, open.candidateTree, corrected.candidateTree);
+  const correction = await diffTrees(corrected.root, open.candidateTree, corrected.candidateTree, [corrected.baseTree, ...reviewed]);
   if (correction.lines === 0) return { ...base, outcome: "needs_decision", blockers: open.blockers, message: "Nothing changed since the review; the blockers are still open. Fix them, then run factory check confirm again." };
   return store.withLock(async () => {
     const now = await store.openCorrection<OpenCorrection>();
