@@ -21,13 +21,14 @@ deliver a tracked feature. Small work never needs it.
   original request verbatim, later corrections are logged verbatim with their date, and analysis, reasons for
   meaningful changes, verification evidence, progress and next step are appended. Keep routine corrections brief. The
   memory copy holds the full current document and its repository path, not just a summary.
-- **Route record:** record each task's route (inline or delegated) and the trigger evidence in the document, so
+- **Route record:** record each task's route (inline or delegated) and its reason in the document, so
   skipped delegation is visible.
 - Accepted changes from the user, a review or a verification update the affected intent and tasks only: append the
   verbatim log entry, rewrite only the affected `S#`, reopen only its linked task, keep valid and unrelated work, add
   new tasks or reopen invalid ones with a reason, and revise their checks. Findings alone never widen scope or accept
   themselves; business scope changes need the user. Tick only observed outcomes with proof; record failed,
-  unavailable, skipped or pending checks honestly. A tick grants no approval.
+  unavailable, skipped or pending checks honestly. A tick grants no approval. A tracked task ends pending only when the
+  user stops it, or with one **Needs your decision** result naming the open blockers or the missing proof.
 
 ## Keeping file and memory in step
 
@@ -65,4 +66,4 @@ files excluded) from the task list, and keep a running count from work-unit comm
 lines, apply it before the next commit: `ask-on-risk` asks once whether to split, with which chain strategy
 (`stacked-to-main` or `feature-branch-chain`), or to keep one PR and say why; `auto-chain` asks only for a missing chain strategy and slices on its own. Remember both
 choices and record slice boundaries (which commits each PR holds) in the document. Resolve the `commit-slices` and
-`stacked-prs` skills from the skill index before planning or creating a pull request; never hard-code their paths.
+`stacked-prs` skills from the skill index: the first before the first work-unit commit, both before planning a pull request; never hard-code their paths.

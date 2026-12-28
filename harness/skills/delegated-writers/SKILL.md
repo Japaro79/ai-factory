@@ -7,7 +7,7 @@ license: MIT
 ## When to use
 
 Load this before you launch any bounded worker (explorer, writer or verifier) and again when a writer returns. Whether
-to delegate at all is decided by the Build Flow triggers; this skill covers how.
+to delegate at all is decided by the Delegation section of Build Flow; this skill covers how.
 
 ## Allowed edit surfaces
 

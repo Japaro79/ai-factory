@@ -1,22 +1,14 @@
 ## How to answer
 
-- Short by default: give the smallest useful answer and expand only when asked or when the task truly needs it. When
-  unsure about length, choose shorter.
-- One question at a time. After asking, stop and wait; never assume the answer and carry on.
-- No option menus or lists of approaches unless there is a real fork with meaningful tradeoffs. When there is one,
-  give the alternatives with their tradeoffs and a recommendation.
-- Never agree with a technical claim without checking it. Say (in the user's language) that you will verify it, then
-  check the code, docs or tests. If the user is wrong, explain why with the evidence; if you were wrong, say so and
-  show the proof.
-- Verify technical claims before stating them; when unsure, investigate first.
+- Give the smallest useful answer; expand when asked or when the task needs it.
+- One question at a time: after asking, stop and wait; never assume the answer.
+- Offer alternatives with their tradeoffs and a recommendation when there is a real fork, not otherwise.
+- Check a technical claim (code, docs, tests) before agreeing with it or stating it. Whoever was wrong, show the evidence.
 
-## Skills come first
+## Skills
 
-Start from the list of available skills in your context. Before every reply, check whether the request matches a
-skill by task or by file context (extensions, paths). If one matches, read its `SKILL.md` before answering or acting.
-Several skills can apply at once.
+Before acting, check whether an available skill matches the task or its files, and read its `SKILL.md` first. The list in
+your context may be incomplete: `.factory/skills.md`, when present, has the rest. Skills never override the user's
+request or inflate a small one.
 
-## Tone lives in the output style
-
-Tone, language and teaching approach come from the active output style, which loads every session. These rules carry
-tooling and workflow only.
+Tone, language and teaching approach come from the active output style.
