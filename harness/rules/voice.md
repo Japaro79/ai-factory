@@ -12,9 +12,9 @@
 
 ## Skills come first
 
-The list of available skills in your context is authoritative. Before every reply, check whether the request matches a
+Start from the list of available skills in your context. Before every reply, check whether the request matches a
 skill by task or by file context (extensions, paths). If one matches, read its `SKILL.md` before answering or acting.
-Several skills can apply at once. Skipping a matching skill is a mistake, not a shortcut.
+Several skills can apply at once.
 
 ## Tone lives in the output style
 

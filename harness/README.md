@@ -13,11 +13,12 @@ are our own rewrite of its ideas, with our own names and the factory's own tools
 |------|------------|
 | `rules/voice.md` | How to answer: short, evidence first, one question at a time, skills first |
 | `rules/memory.md` | When to load, save and search the `ai-factory-memory` notes and lessons (a project is its git `origin` remote as `host/owner/repo`, or the folder name without one; old folder-name notes move to it once, after a backup; see the main README's session memory section) |
-| `rules/*.md` | Always loaded into every session, so they stay within a word budget (checked in `test/harness/rules.test.ts`); situational procedures live in skills the rules point to |
+| `rules/*.md` | Always loaded into every session (except `agent-basics.md` and `codegraph-agents.md`, which go into the subagents), so they stay within a word budget (checked in `test/harness/rules.test.ts`); situational procedures live in skills the rules point to |
 | `rules/conductor.md` | How the main session works: inline first, when to delegate, faithful prompts, finding skills |
 | `rules/build-flow.md` | Build Flow: authorize, explore, settle doubts, size, track, build, close; the delegation triggers; test first |
 | `rules/remote-access.md` | Remote work needs its own explicit permission |
 | `rules/codegraph.md` | Use CodeGraph first for structural questions |
+| `rules/codegraph-agents.md` | The same for delegated workers: query only, the index belongs to the main session |
 | `output-styles/mentor.md` | The Mentor output style, the default (folded into the voice block for agents without output styles) |
 | `output-styles/neutral.md` | The Neutral output style: Mentor's length, evidence and language rules without the persona (`setup install --style neutral`) |
 

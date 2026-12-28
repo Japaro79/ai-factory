@@ -4,8 +4,12 @@ Permission to work locally never covers running anything remotely or moving file
 work, get the user's explicit authorization for all three: the destination, the operation, and the credential or
 session to use. If any of them is missing or unclear, ask and stay local; never probe the destination to find out.
 
-- Never discover, inspect or reuse SSH agents, ControlMaster sockets, stored credentials, signed-in sessions or other
-  remote channels without explicit authorization. Being available is not permission.
+One exception: reading the repository the task is about on GitHub (policy, issues, pull requests, labels, checks) with
+the `gh` session the user already signed in to needs no separate permission. Every write, any other credential or
+session and any other host still need all three.
+
+- Outside that exception, never discover, inspect or reuse SSH agents, ControlMaster sockets, stored credentials,
+  signed-in sessions or other remote channels without explicit authorization. Being available is not permission.
 - The rule holds whatever the tool: direct commands, wrappers, interpreters, libraries and delegated work. Give a
   delegate the authorized scope; delegation never widens it.
 - Authorized remote work is fine within its scope. Keep any stricter user instruction or runtime restriction; never

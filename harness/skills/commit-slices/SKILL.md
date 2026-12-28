@@ -47,13 +47,14 @@ units of a Build Flow feature.
 1. Build the smallest independent slice.
 2. Include its verification.
 3. Commit it with a Conventional Commit message.
-4. When the PR nears 400 changed lines, turn commits or groups of commits into stacked PRs (`stacked-prs` skill).
+4. When the PR nears 400 changed lines of production code, prefer to turn commits or groups of commits into stacked PRs
+   (`stacked-prs` skill), or keep one PR and say why.
 
 ## In Build Flow
 
-- Commit work units in slices of about 400 authored changed lines on the feature branch (branch first when on the
-  default branch), tests and docs with the behavior, Conventional Commit messages. A unit whose Risk line names a
-  high-risk item gets its own commit so Checkpoint can review it alone; the last slice closes the feature.
+- Commit work units in slices of about 400 authored changed lines of production code on the feature branch (branch
+  first when on the default branch), tests and docs with the behavior, Conventional Commit messages. A unit whose Risk
+  line names a high-risk item gets its own commit so Checkpoint can review it alone; the last slice closes the feature.
 - Checkpoint reviews that commit, or the PR slice it belongs to when review waits, against the last sealed boundary;
   never a todo item and never the whole accumulated branch.
 - The running count of authored lines from these commits drives the delivery strategy: `ask-on-risk`, `auto-chain`,

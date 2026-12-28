@@ -7,8 +7,8 @@ license: MIT
 ## When to use
 
 Only when the user explicitly asks for Crossfire, or for a dual or adversarial review of a concrete target. Crossfire is
-a standalone tool: it runs whenever asked, on any agent, without Checkpoint records or seals. For that target it replaces
-a Checkpoint lens review as the adversarial method; never run both.
+a standalone tool: it runs whenever asked, on any agent, without Checkpoint records or seals. For that target it takes
+the place of a Checkpoint lens review; run both only when the user asks for both.
 
 ## Rules
 
@@ -44,7 +44,8 @@ a Checkpoint lens review as the adversarial method; never run both.
 3. Merge the findings into the frozen list and save it (`memory_save`, topic `crossfire/<target>`).
 4. Ask before the first fix round; run `crossfire-fixer` only for confirmed severe ids.
 5. Run both reviewers again only over the frozen list plus the fix diff.
-6. Repeat once at most, run an independent final verification and return the verdict.
+6. Repeat once at most, confirm every confirmed severe finding is closed with its focused test, runtime evidence or
+   justified N/A, and return the verdict.
 
 ## Result
 

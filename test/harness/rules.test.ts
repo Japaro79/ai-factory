@@ -60,6 +60,33 @@ describe("loadBlocks", () => {
     }
   });
 
+  it("never installs the delegated CodeGraph rules as a main-session block", async () => {
+    const blocks = await loadBlocks({ withStyle: false, ...isolated() });
+    expect(blocks.map((b) => b.name)).not.toContain("codegraph-agents");
+    expect(blocks.find((b) => b.name === "codegraph")!.body).toContain("factory codegraph init --cwd");
+  });
+
+  it("states the shared rules the same way in the rules and in the skills", async () => {
+    const flat = async (...path: string[]) => (await readFile(join(HARNESS_DIR, ...path), "utf8")).replace(/\s+/g, " ");
+    const skill = (name: string) => flat("skills", name, "SKILL.md");
+    // About 400 production lines is a hint everywhere; only the target repository can make it a limit.
+    expect(await flat("rules", "build-flow.md")).toContain("(tests and docs excluded) is a planning hint, never a cap");
+    for (const name of ["check-defects", "stacked-prs"]) {
+      expect(await skill(name), name).toContain("lines of production code (tests and docs excluded) is a planning hint");
+      expect(await skill(name), name).not.toMatch(/STOP for a stack|Split PRs over/);
+    }
+    for (const name of ["feature-flow", "commit-slices"]) expect(await skill(name), name).toContain("keep one PR and say why");
+    // Crossfire reviewers return strict JSON, and a finding closes with the same evidence its fixer may record.
+    expect(await flat("skills", "_common", "skill-paths.md")).toContain("Workers that must return strict JSON do not report it");
+    expect(await skill("crossfire")).toContain("focused test, runtime evidence or justified N/A");
+    // An independent verifier is for named high-risk items only.
+    expect(await skill("check-defects")).toContain("only when the change names a high-risk item");
+    // Reading the task's repository with the signed-in gh session is allowed; everything else keeps its permission.
+    expect(await flat("rules", "remote-access.md")).toContain("reading the repository the task is about");
+    expect(await skill("pr-ready")).not.toContain("Before reading anything on the target host");
+    expect(await skill("pr-ready")).toContain("before any write");
+  });
+
   it("never names the project it is based on inside the rules agents read", async () => {
     for (const block of await loadBlocks({ withStyle: true, ...isolated() })) expect(block.body.toLowerCase()).not.toMatch(/gentle|engram|\bodd\b|\brdd\b/);
   });
