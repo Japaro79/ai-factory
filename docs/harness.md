@@ -34,7 +34,11 @@ itself and ends in a pull request that the repository's checks review again.
 
 Checkpoint is also a command you can run yourself: `factory check assess` rates the current change, and
 `factory check review --lenses security,proof --reason "..." --consent yes` freezes it and prints one task per lens.
-Images (png, jpg, jpeg, gif, webp) stay in the list of changes, but their binary content is left out of the diff. If
+Images (png, jpg, jpeg, gif, webp) stay in the list of changes, but the binary content of a real image (a known image
+signature and a NUL byte) is left out of the diff. A file only named like one that git would hide is shown as text,
+unless its path is sensitive or its name is not valid UTF-8 (the diff then says it was not checked). When only its old or
+its new content is a real image, the diff says so and shows the other one whole. A file whose old and new content, real
+images aside, pass 1 MiB together, or that does not fit in the 8 MiB shown per diff, is reported as not shown. If
 git's output for a change still passes 64 MB, the command stops with exit code 1 (assess a shorter range or smaller
 commits); with `--json` it prints `{"error":{"code":"diff_too_large","limitBytes":67108864,"message":"..."}}` on stdout.
 The command calls no AI: your agent runs its installed `check-*` subagents on those tasks, hands each JSON result back

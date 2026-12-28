@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { appendFile, chmod, mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { FACTORY_HOME } from "../adapters/projectRegistry.ts";
-import { freezeCandidate, repoRoot, type Candidate } from "./candidate.ts";
+import { freezeCandidate, repoRoot, splitPatch, type Candidate } from "./candidate.ts";
 import { checkNonce } from "./flow.ts";
 import { changeBlock, escapeClosing } from "./instructions.ts";
 import { gateSchema, jsonSchema, parseResult } from "./schemas.ts";
@@ -90,9 +90,10 @@ async function stagedChange(cwd: string): Promise<{ candidate: Candidate; config
   const config = await loadConfig(candidate.root);
   const changes = candidate.changes.filter((c) => config.files.some((f) => matches(c.path, f)) && !config.exclude.some((e) => matches(c.path, e)));
   // Only the reviewed files go to the reviewer; the rest of the staged diff stays out.
-  const patch = candidate.patch
-    .split(/(?=^diff --git )/m)
-    .filter((section) => changes.some((c) => section.startsWith(`diff --git a/${c.path} `)))
+  const patch = splitPatch(candidate.patch)
+    // A section without content lines (an image, a mode change) has its path only in the header.
+    .filter(({ path, text }) => changes.some((c) => (path === undefined ? text.startsWith(`diff --git a/${c.path} `) : c.path === path)))
+    .map(({ text }) => text)
     .join("");
   return { candidate, config, reviewed: { changes, patch } };
 }

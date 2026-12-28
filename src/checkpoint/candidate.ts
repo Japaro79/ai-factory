@@ -4,6 +4,7 @@ import { copyFile, mkdtemp, rm, stat, utimes } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
+import { inspectBlobs } from "./imageContent.ts";
 import type { FileChange } from "./risk.ts";
 
 const run = promisify(execFile);
@@ -31,18 +32,151 @@ async function git(cwd: string, args: string[], env?: NodeJS.ProcessEnv): Promis
 const IMAGE_EXTENSIONS = ["png", "jpg", "jpeg", "gif", "webp"];
 const imagePathspecs = (magic: string) => IMAGE_EXTENSIONS.map((extension) => `:(${magic})**/*.${extension}`);
 
+/** Above this, old and new content together but without a real image, a disguised file is reported instead of shown. */
+const MAX_SHOWN_IMAGE_BYTES = 1024 * 1024;
+/** The same for all the disguised files shown in one patch, which keeps it under git's output limit. */
+const MAX_SHOWN_TOTAL_BYTES = 8 * 1024 * 1024;
+/** Kept well under the Windows command-line limit. */
+const MAX_PATHSPEC_CHARS = 16_000;
+const TOO_LARGE_NOTE = "(content not shown: named like an image, is not one, and is over the size limit for showing such files)\n";
+const NOT_UTF8_NOTE = "(content not checked: the file name is not valid UTF-8)\n";
+
+/** One section per file. Only "\n" ends a line: file content may hold "\r" or U+2028 followed by a forged header. */
+const splitSections = (patch: string) => patch.split(/(?<=^|\n)(?=diff --git )/).filter(Boolean);
+const headerOf = (section: string) => section.slice(0, section.indexOf("\n"));
+const isStub = (section: string) => section.includes("\nBinary files ");
+
+/** How git's output reads where a file name has bytes that are not UTF-8: no pathspec can select such a file alone. */
+const INVALID_BYTES = "\uFFFD";
+
+/** A pathspec for one file. The last letter is a class so that git never reads the path as a folder prefix. */
+function exactPathspec(path: string): string {
+  // Classes, not backslash escapes, which Windows reads as folder separators.
+  const glob = path.replace(/[*?[\\]/g, (c) => (c === "\\" ? "[\\\\]" : `[${c}]`));
+  return `:(top,glob)${glob.slice(0, -1)}[${glob.slice(-1)}]`;
+}
+
+function chunkPathspecs(pathspecs: string[]): string[][] {
+  const chunks: string[][] = [];
+  let length = MAX_PATHSPEC_CHARS;
+  for (const spec of pathspecs) {
+    // Three more characters per argument for the space and quotes of the command line.
+    if (length + spec.length + 3 > MAX_PATHSPEC_CHARS) {
+      chunks.push([]);
+      length = 0;
+    }
+    chunks[chunks.length - 1]!.push(spec);
+    length += spec.length + 3;
+  }
+  return chunks;
+}
+
+type Diff = (extra: string[], pathspecs: string[], from?: string, to?: string) => Promise<string>;
+
+/**
+ * The section of a file that has a real image on one side: its stub with the other side in place of git's "Binary files"
+ * line. A type change (a symbolic link) has a section per side, and the image's own keeps its stub.
+ */
+function besideImage(stub: string, code: { side: "old" | "new"; text: string }): string {
+  const half = stub.includes("\nnew file mode ") ? "new" : stub.includes("\ndeleted file mode ") ? "old" : undefined;
+  if (half) return half === code.side ? code.text : stub;
+  const content = code.text.indexOf("\n--- "); // none for an empty file
+  const note = `(the ${code.side === "new" ? "old" : "new"} content is a real image, not shown)\n`;
+  return stub.slice(0, stub.indexOf("\nBinary files ") + 1) + note + (content === -1 ? "" : code.text.slice(content + 1));
+}
+
+/**
+ * Git hides a file named like an image as binary when it holds a NUL byte or .gitattributes says so, even if it is code.
+ * Such a file is shown as text, except a side of it that is a real image; sensitive paths are never revealed.
+ */
+async function showDisguised(root: string, images: string, list: (format: string[]) => Promise<string>, diff: Diff): Promise<string> {
+  const sections = splitSections(images);
+  if (!sections.some(isStub)) return images;
+
+  const [raw, numstat] = await Promise.all([list(["--raw", "-z", "--no-abbrev"]), list(["--numstat", "-z"])]);
+  const binary = new Set(numstat.split("\0").filter((e) => e.startsWith("-\t-\t")).map((e) => e.slice(4)));
+  const hidden: { path: string; ids: string[] }[] = [];
+  const parts = raw.split("\0");
+  for (let i = 0; i + 1 < parts.length; i += 2) {
+    const path = parts[i + 1]!;
+    // ":<old mode> <new mode> <old id> <new id> <status>", with an all-zero id for a side that does not exist.
+    if (binary.has(path)) hidden.push({ path, ids: parts[i]!.split(" ").slice(2, 4).filter((id) => !/^0+$/.test(id)) });
+  }
+  const candidates = hidden.filter((f) => !isSensitivePath(f.path) && !f.path.includes(INVALID_BYTES));
+  const blobs = await inspectBlobs(root, [...new Set(candidates.flatMap((f) => f.ids))]);
+  const isImage = (id: string) => blobs.get(id)!.image;
+  const disguised = candidates.filter((f) => !f.ids.every(isImage));
+  // In git's order: a file that does not fit is left out, and a later, smaller one may still fit.
+  const fitting: typeof disguised = [];
+  const tooLarge: typeof disguised = [];
+  let total = 0;
+  for (const file of disguised) {
+    const size = file.ids.reduce((sum, id) => sum + (isImage(id) ? 0 : blobs.get(id)!.size), 0);
+    if (size > MAX_SHOWN_IMAGE_BYTES || total + size > MAX_SHOWN_TOTAL_BYTES) tooLarge.push(file);
+    else {
+      fitting.push(file);
+      total += size;
+    }
+  }
+
+  const sectionsFor = async (files: typeof hidden, extra: string[], from?: string, to?: string) => {
+    const output: string[] = [];
+    for (const chunk of chunkPathspecs(files.map((f) => exactPathspec(f.path)))) output.push(...splitSections(await diff(extra, chunk, from, to)));
+    return output;
+  };
+  // Against the empty tree, the side that is not an image is shown whole and git never prints the image.
+  const beside = new Map<string, { side: "old" | "new"; text: string }>();
+  const newOnly = fitting.filter((f) => f.ids.some(isImage) && isImage(f.ids[0]!));
+  const oldOnly = fitting.filter((f) => f.ids.some(isImage) && !isImage(f.ids[0]!));
+  if (newOnly.length || oldOnly.length) {
+    const empty = await emptyTree(root);
+    for (const text of await sectionsFor(newOnly, ["--text"], empty)) beside.set(headerOf(text), { side: "new", text });
+    for (const text of await sectionsFor(oldOnly, ["--text"], undefined, empty)) beside.set(headerOf(text), { side: "old", text });
+  }
+  const shown = new Map<string, string>();
+  for (const section of await sectionsFor(fitting.filter((f) => !f.ids.some(isImage)), ["--text"])) {
+    shown.set(headerOf(section), (shown.get(headerOf(section)) ?? "") + section);
+  }
+  // The plain diff of the large files only serves to find their headers.
+  const large = new Set((await sectionsFor(tooLarge, [])).map(headerOf));
+
+  // Sections are matched by their header line as git wrote it. A file whose type changed has two with the same header.
+  const stubbed = new Set(sections.filter(isStub).map(headerOf));
+  const replaced = new Set<string>();
+  return sections
+    .map((section) => {
+      const header = headerOf(section);
+      const text = stubbed.has(header) ? shown.get(header) : undefined;
+      if (text !== undefined) {
+        if (replaced.has(header)) return "";
+        replaced.add(header);
+        return text;
+      }
+      if (!isStub(section)) return section;
+      const code = beside.get(header);
+      if (code) return besideImage(section, code);
+      // Read from the header, so it also covers two names that print the same.
+      if (header.includes(INVALID_BYTES)) return section + NOT_UTF8_NOTE;
+      return large.has(header) ? section + TOO_LARGE_NOTE : section;
+    })
+    .join("");
+}
+
 /**
  * The diff reviewers read. `--text` shows source files that .gitattributes marks as binary, but it would also dump image
- * bytes, so images are diffed without it: git still shows a text file that is merely named like one. Fixed pathspecs,
- * not a list of the changed paths, which could pass the Windows command-line limit.
+ * bytes, so images are diffed without it, and the files that only look like images are shown afterwards. Fixed
+ * pathspecs, not a list of the changed paths, which could pass the Windows command-line limit.
  */
 async function patchBetween(root: string, from: string, to: string, ...options: string[]): Promise<string> {
-  // An inherited GIT_LITERAL_PATHSPECS=1 would read the pathspecs as file names and return an empty patch without an error.
-  const env = { GIT_LITERAL_PATHSPECS: "0" };
-  const diff = (extra: string[], pathspecs: string[]) =>
-    git(root, ["-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", ...options, ...extra, from, to, "--", ...pathspecs], env);
+  // An inherited GIT_LITERAL_PATHSPECS=1 would read the pathspecs as file names and return an empty patch without an error,
+  // and GIT_ICASE_PATHSPECS=1 would let the pathspec of x.png also select X.PNG.
+  const env = { GIT_LITERAL_PATHSPECS: "0", GIT_ICASE_PATHSPECS: "0" };
+  const diff: Diff = (extra, pathspecs, old = from, now = to) =>
+    git(root, ["-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--submodule=short", ...options, ...extra, old, now, "--", ...pathspecs], env);
   const [others, images] = await Promise.all([diff(["--text"], imagePathspecs("top,exclude,icase,glob")), diff([], imagePathspecs("top,icase,glob"))]);
-  return others + images;
+  const list = (format: string[]) =>
+    git(root, ["-c", "core.quotePath=false", "diff", "--no-ext-diff", "--no-textconv", "--no-renames", ...format, from, to, "--", ...imagePathspecs("top,icase,glob")], env);
+  return others + (await showDisguised(root, images, list, diff));
 }
 
 /** The exact change under review, frozen as two git trees; reviewers see these bytes and nothing else. */
@@ -136,27 +270,24 @@ interface PatchSection {
  * Splits a unified diff into one section per file. Header lines are read only before the first hunk, so an added line
  * whose content starts with "++" is never taken for a file header.
  */
-function splitPatch(patch: string): PatchSection[] {
-  return patch
-    .split(/(?=^diff --git )/m)
-    .filter(Boolean)
-    .map((text) => {
-      let path: string | undefined;
-      let inHunk = false;
-      const added: string[] = [];
-      for (const raw of text.split("\n")) {
-        const line = raw.replace(/\r$/, "");
-        if (!inHunk) {
-          if (line.startsWith("@@")) inHunk = true;
-          else if (line.startsWith("+++ b/")) path = line.slice(6).replace(/\t$/, "");
-          else if (line.startsWith("--- a/") && path === undefined) path = line.slice(6).replace(/\t$/, "");
-          continue;
-        }
-        if (line.startsWith("@@")) continue;
-        if (line.startsWith("+")) added.push(line.slice(1));
+export function splitPatch(patch: string): PatchSection[] {
+  return splitSections(patch).map((text) => {
+    let path: string | undefined;
+    let inHunk = false;
+    const added: string[] = [];
+    for (const raw of text.split("\n")) {
+      const line = raw.replace(/\r$/, "");
+      if (!inHunk) {
+        if (line.startsWith("@@")) inHunk = true;
+        else if (line.startsWith("+++ b/")) path = line.slice(6).replace(/\t$/, "");
+        else if (line.startsWith("--- a/") && path === undefined) path = line.slice(6).replace(/\t$/, "");
+        continue;
       }
-      return { path, text, added };
-    });
+      if (line.startsWith("@@")) continue;
+      if (line.startsWith("+")) added.push(line.slice(1));
+    }
+    return { path, text, added };
+  });
 }
 
 /** Files whose content never goes to a reviewer model: keys, certificates, env files, credentials. */

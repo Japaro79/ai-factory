@@ -154,9 +154,10 @@ describe("freezeCandidate edge cases", () => {
 
 /** About 40 MB of random bytes: dumped as text, git's output for it passes the 64 MB limit. Generated once. */
 let noise: Buffer | undefined;
-const largeBinary = () => (noise ??= randomBytes(40 * 1024 * 1024));
+const PNG_SIGNATURE = Buffer.from("\x89PNG\r\n\x1a\n\0", "latin1");
+const largeBinary = () => (noise ??= Buffer.concat([PNG_SIGNATURE, randomBytes(40 * 1024 * 1024)]));
 /** A small binary file whose content would be recognizable in a patch. */
-const image = (marker: string) => Buffer.from(`\x89PNG\0\0${marker}\n`, "latin1");
+const image = (marker: string) => Buffer.concat([PNG_SIGNATURE, Buffer.from(`${marker}\n`, "latin1")]);
 
 describe("freezeCandidate with images", () => {
   it("assesses a large image, keeping it in the changes and out of the patch", async () => {
@@ -251,5 +252,312 @@ describe("freezeCandidate pathspecs", () => {
     const c = await freezeCandidate(repo);
     expect(c.patch).toContain("+export const route = 1;");
     expect(c.patch.split("diff --git a/app/og.png/route.ts ")).toHaveLength(2);
+  });
+});
+
+/** Text that git hides as binary because of its NUL byte. */
+const hidden = (marker: string) => `\0\n${marker}\n`;
+const count = (text: string, part: string) => text.split(part).length - 1;
+/** Every file under the repository, staged and frozen, then the change from the previous commit. */
+const commit = () => {
+  git("add", "-A");
+  git("commit", "-q", "-m", "next");
+};
+
+describe("real images in a format other than their extension", () => {
+  it.each([
+    ["AVIF", Buffer.from("0000001c667479706176696600000000", "hex")],
+    ["HEIC", Buffer.from("0000001c667479706865696300000000", "hex")],
+    ["BMP", Buffer.from("424d36100e000000000036000000", "hex")],
+    ["TIFF", Buffer.from("49492a0008000000", "hex")],
+  ])("keeps the bytes of a real %s out of the diff", async (_, signature) => {
+    await writeFile(join(repo, "photo.jpg"), Buffer.concat([signature, Buffer.from("\nimage-bytes\n")]));
+    git("add", ".");
+    git("commit", "-q", "-m", "photo");
+    const { patch } = await freezeCandidate(repo, { baseRef: "HEAD~1", committedOnly: true });
+    expect(patch).toContain("b/photo.jpg differ");
+    expect(patch).not.toContain("image-bytes");
+  });
+
+  it("still shows code that only starts with the letters BM", async () => {
+    await writeFile(join(repo, "photo.png"), "BMI = weight\0\n");
+    git("add", ".");
+    git("commit", "-q", "-m", "code");
+    expect((await freezeCandidate(repo, { baseRef: "HEAD~1", committedOnly: true })).patch).toContain("+BMI = weight");
+  });
+});
+
+describe("files disguised as images", () => {
+  const NOT_SHOWN = "(content not shown: named like an image, is not one, and is over the size limit for showing such files)\n";
+  const put = async (name: string, content: string | Buffer) => {
+    await mkdir(join(repo, name, ".."), { recursive: true });
+    await writeFile(join(repo, name), content);
+  };
+  /** The frozen change and both reviewer patches (review and correction). */
+  const review = async () => {
+    const c = await freezeCandidate(repo);
+    const d = await diffTrees(repo, c.baseTree, c.candidateTree);
+    return { c, patches: [c.patch, d.patch] };
+  };
+  const shown = (patch: string, name: string, line: string) => {
+    expect(patch).toContain(`+${line}\n`);
+    expect(count(patch, `diff --git a/${name} b/${name}\n`)).toBe(1);
+    expect(patch).not.toContain(`b/${name} differ`);
+  };
+
+  it("shows a text file hidden by a NUL byte, once, keeping it binary in the changes", async () => {
+    await put("x.png", hidden("evil()"));
+    const { c, patches } = await review();
+    for (const patch of patches) shown(patch, "x.png", "evil()");
+    expect(c.changes).toEqual([{ path: "x.png", additions: 0, deletions: 0, addedLines: ["\0", "evil()"], binary: true }]);
+  });
+
+  it("shows a text file that .gitattributes marks as a binary image, a GIF polyglot included", async () => {
+    await put(".gitattributes", "*.png binary\n*.gif binary\n");
+    await put("x.png", "evil()\n");
+    await put("p.gif", "GIF89a=1;evil()\n");
+    const { c, patches } = await review();
+    for (const patch of patches) {
+      shown(patch, "x.png", "evil()");
+      shown(patch, "p.gif", "GIF89a=1;evil()");
+    }
+    expect(c.changes.find((x) => x.path === "p.gif")!.addedLines).toEqual(["GIF89a=1;evil()"]);
+  });
+
+  it("keeps a real image of any supported format hidden, whatever its extension", async () => {
+    await put("photo.png", Buffer.from("\xff\xd8\xff\xe0\0\0JPEG-BYTES\n", "latin1"));
+    const { c, patches } = await review();
+    for (const patch of patches) {
+      expect(patch).toContain("Binary files /dev/null and b/photo.png differ");
+      expect(patch).not.toContain("JPEG-BYTES");
+    }
+    expect(c.changes[0]!.addedLines).toEqual([]);
+  });
+
+  it("shows only the disguised side of a change from or to a real image", async () => {
+    await put("was-real.png", image("OLD-PIXELS"));
+    await put("was-fake.png", hidden("old-code()"));
+    commit();
+    await put("was-real.png", hidden("new-code()"));
+    await put("was-fake.png", image("NEW-PIXELS"));
+    const { c, patches } = await review();
+    for (const patch of patches) {
+      shown(patch, "was-real.png", "new-code()");
+      expect(patch).toContain("-old-code()\n");
+      expect(count(patch, "diff --git a/was-fake.png ")).toBe(1);
+      expect(patch).not.toContain("b/was-fake.png differ");
+      expect(patch).toContain("(the old content is a real image, not shown)\n--- /dev/null\n+++ b/was-real.png\n");
+      expect(patch).toContain("(the new content is a real image, not shown)\n--- a/was-fake.png\n+++ /dev/null\n");
+      expect(patch).not.toContain("PIXELS");
+    }
+    expect(c.changes.map((x) => x.addedLines)).toEqual([[], ["\0", "new-code()"]]);
+  });
+
+  it("keeps a real image that replaces an empty file, or is emptied, out of the diff", async () => {
+    await put("filled.png", "");
+    await put("emptied.png", image("OLD-PIXELS"));
+    commit();
+    await put("filled.png", image("NEW-PIXELS"));
+    await put("emptied.png", "");
+    const { patches } = await review();
+    for (const patch of patches) {
+      expect(count(patch, "diff --git a/filled.png ")).toBe(1);
+      expect(count(patch, "diff --git a/emptied.png ")).toBe(1);
+      expect(count(patch, "content is a real image, not shown)\n")).toBe(2);
+      expect(patch).not.toContain("PIXELS");
+    }
+  });
+
+  it("does not count the real image side against the size limit", async () => {
+    await put("x.png", Buffer.concat([image("OLD-PIXELS"), Buffer.alloc(2 * 1024 * 1024, "a")]));
+    commit();
+    await put("x.png", hidden("new-code()"));
+    const { patches } = await review();
+    for (const patch of patches) {
+      shown(patch, "x.png", "new-code()");
+      expect(patch.length).toBeLessThan(2000);
+    }
+  });
+
+  it("shows disguised code that replaces a symbolic link whose target imitates a real image", async () => {
+    await writeFile(join(home, "target"), image("LINK-PIXELS"));
+    const id = git("hash-object", "-w", join(home, "target"));
+    git("update-index", "--add", "--cacheinfo", `120000,${id},x.png`);
+    git("commit", "-q", "-m", "link");
+    await writeFile(join(home, "code"), hidden("evil()"));
+    git("update-index", "--cacheinfo", `100644,${git("hash-object", "-w", join(home, "code"))},x.png`);
+    const c = await freezeCandidate(repo, { staged: true });
+    expect(c.patch).toContain("+evil()\n");
+    expect(c.patch).toContain("deleted file mode 120000");
+    expect(c.patch).not.toContain("LINK-PIXELS");
+    expect(count(c.patch, "diff --git a/x.png ")).toBe(2);
+  });
+
+  it("shows a real image that turns into a symbolic link, both halves, with nothing lost", async () => {
+    await put("x.png", image("OLD-PIXELS"));
+    commit();
+    await writeFile(join(home, "target"), "elsewhere/evil");
+    const id = git("hash-object", "-w", join(home, "target"));
+    git("update-index", "--cacheinfo", `120000,${id},x.png`);
+    const c = await freezeCandidate(repo, { staged: true });
+    expect(c.patch).toContain("deleted file mode 100644");
+    expect(c.patch).toContain("new file mode 120000");
+    expect(c.patch).toContain("+elsewhere/evil");
+    expect(c.patch).not.toContain("OLD-PIXELS");
+    expect(count(c.patch, "diff --git a/x.png ")).toBe(2);
+  });
+
+  it("does not dump a disguised file over 1 MiB, and says why", async () => {
+    await put("big.png", `\0BIG-MARKER\n${"a".repeat(1024 * 1024)}`);
+    await put("real.png", image("PIXELS"));
+    const { patches } = await review();
+    for (const patch of patches) {
+      expect(patch).toContain(
+        `Binary files /dev/null and b/big.png differ\n${NOT_SHOWN}`,
+      );
+      expect(patch).not.toContain("BIG-MARKER");
+      expect(count(patch, "content not shown")).toBe(1);
+      expect(count(patch, "diff --git a/big.png ")).toBe(1);
+      expect(patch.length).toBeLessThan(2000);
+    }
+  });
+
+  it("counts the old and new blobs together against the 1 MiB limit", async () => {
+    await put("x.png", `\0OLD-MARKER\n${"a".repeat(600 * 1024)}`);
+    commit();
+    await put("x.png", `\0NEW-MARKER\n${"b".repeat(600 * 1024)}`);
+    const { patches } = await review();
+    for (const patch of patches) {
+      expect(patch).toContain(NOT_SHOWN);
+      expect(patch).not.toContain("NEW-MARKER");
+    }
+  });
+
+  it("never reveals a disguised file on a sensitive path, next to a real image and a sensitive file", async () => {
+    const secret = ["do", "not", "show"].join("-");
+    await put("secrets/x.png", hidden(secret));
+    await put("key.pem", `${secret}-pem\n`);
+    await put("real.png", image("PIXELS"));
+    await put("fake.png", hidden("visible()"));
+    const { c, patches } = await review();
+    for (const patch of patches) {
+      expect(patch).toContain("Binary files /dev/null and b/secrets/x.png differ");
+      expect(patch).toContain("Binary files /dev/null and b/real.png differ");
+      expect(patch).not.toContain("PIXELS");
+      expect(patch).not.toContain(`+${secret}\n`);
+      shown(patch, "fake.png", "visible()");
+    }
+    expect(c.patch).not.toContain(secret);
+    expect(c.patch).toContain("content withheld from reviewers");
+  });
+
+  it("selects exactly the disguised path: brackets in folder names, non-ASCII names, many files", async () => {
+    await put("app/[slug]/og.png", hidden("slug()"));
+    await put("app/s/og.png", image("DECOY-PIXELS"));
+    await put("\u00f1 and space.png", hidden("accent()"));
+    const many = Array.from({ length: 200 }, (_, i) => `many/${"n".repeat(90)}${i}.png`);
+    for (const [i, name] of many.entries()) await put(name, hidden(`file${i}()`));
+    const { patches } = await review();
+    for (const patch of patches) {
+      shown(patch, "app/[slug]/og.png", "slug()");
+      expect(patch).toContain("+accent()\n");
+      expect(patch).toContain("Binary files /dev/null and b/app/s/og.png differ");
+      expect(patch).not.toContain("DECOY-PIXELS");
+      for (const i of [0, 99, 199]) shown(patch, many[i]!, `file${i}()`);
+    }
+  });
+
+  it("replaces a folder named like an image with a disguised file, showing each once", async () => {
+    await put("x.png/route.ts", "export const route = 1;\n");
+    commit();
+    await rm(join(repo, "x.png"), { recursive: true });
+    await put("x.png", hidden("evil()"));
+    const { patches } = await review();
+    for (const patch of patches) {
+      shown(patch, "x.png", "evil()");
+      expect(count(patch, "diff --git a/x.png/route.ts ")).toBe(1);
+    }
+  });
+
+  /** A tree built straight from blobs, for names the file system cannot hold. */
+  const tree = async (entries: [string | Buffer, string][]) => {
+    let input = Buffer.alloc(0);
+    for (const [content, name] of entries) {
+      await writeFile(join(home, "blob"), content);
+      const id = git("hash-object", "-w", join(home, "blob"));
+      input = Buffer.concat([input, Buffer.from(`100644 blob ${id}\t${name}\0`, "latin1")]);
+    }
+    return execFileSync("git", ["mktree", "-z", "--missing"], { cwd: repo, input, encoding: "utf8" }).trim();
+  };
+  const NOT_UTF8 = "(content not checked: the file name is not valid UTF-8)\n";
+
+  it("never shows a file whose name is not UTF-8, and says it was not checked", { timeout: 10_000 }, async () => {
+    const from = await tree([]);
+    const to = await tree([
+      [image("DECOY-PIXELS"), `${"a".repeat(120)}.png`],
+      [hidden("raw-name()"), `${"\xffa".repeat(7)}b.png`],
+      // Two names that print the same.
+      [image("TWIN-PIXELS"), "n\xfe.png"],
+      [hidden("twin()"), "n\xff.png"],
+    ]);
+    const { patch } = await diffTrees(repo, from, to);
+    expect(count(patch, `differ\n${NOT_UTF8}`)).toBe(3);
+    expect(count(patch, "differ\n")).toBe(4);
+    expect(patch).not.toMatch(/raw-name|twin\(\)|PIXELS/);
+  });
+
+  it("shows at most 8 MiB of disguised files in one patch, in git's order", { timeout: 60_000 }, async () => {
+    for (let i = 10; i < 80; i++) await put(`f${i}.jpg`, randomBytes(700 * 1024));
+    await put("z.jpg", hidden("small()"));
+    const c = await freezeCandidate(repo);
+    // Eleven 700 KiB files fit; the small one after them still does.
+    expect(count(c.patch, `differ\n${NOT_SHOWN}`)).toBe(59);
+    expect(c.patch).toContain(`Binary files /dev/null and b/f21.jpg differ\n${NOT_SHOWN}`);
+    expect(c.patch).not.toContain("b/f20.jpg differ");
+    shown(c.patch, "z.jpg", "small()");
+  });
+
+  it("does not let an inherited GIT_ICASE_PATHSPECS dump a real image named alike", async () => {
+    const from = await tree([]);
+    const to = await tree([
+      [image("DECOY-PIXELS"), "X.PNG"],
+      [hidden("lower()"), "x.png"],
+    ]);
+    const previous = process.env.GIT_ICASE_PATHSPECS;
+    process.env.GIT_ICASE_PATHSPECS = "1";
+    try {
+      const { patch } = await diffTrees(repo, from, to);
+      expect(patch).toContain("+lower()\n");
+      expect(patch).toContain("Binary files /dev/null and b/X.PNG differ");
+      expect(patch).not.toContain("DECOY-PIXELS");
+    } finally {
+      if (previous === undefined) delete process.env.GIT_ICASE_PATHSPECS;
+      else process.env.GIT_ICASE_PATHSPECS = previous;
+    }
+  });
+
+  it("keeps a submodule listed after a disguised file when diff.submodule is log", async () => {
+    git("config", "diff.submodule", "log");
+    await put("a.png", hidden("evil()"));
+    git("add", "a.png");
+    git("update-index", "--add", "--cacheinfo", `160000,${git("rev-parse", "HEAD")},b.png`);
+    const c = await freezeCandidate(repo, { staged: true });
+    shown(c.patch, "a.png", "evil()");
+    expect(c.patch).toContain("diff --git a/b.png b/b.png\n");
+    expect(c.patch).toContain("+Subproject commit ");
+  });
+
+  it("does not take a diff header inside file content for a file boundary", async () => {
+    const lines = Array.from({ length: 30 }, (_, i) => `line${i}`);
+    await put("a.ts", `${lines.join("\n")}\n`);
+    commit();
+    for (const separator of ["\r", "\u2028", "\u2029"]) {
+      const next = [`x${separator}diff --git a/q b/q`, "++ b/secrets/x", ...lines.slice(1, -1), "visible-after"];
+      await put("a.ts", `${next.join("\n")}\n`);
+      const c = await freezeCandidate(repo);
+      expect(c.patch).toContain("+visible-after\n");
+      expect(c.patch).not.toContain("content withheld");
+      expect(c.changes[0]!.addedLines).toContain("visible-after");
+    }
   });
 });
