@@ -117,8 +117,10 @@ describe("factory check on a change too large to diff", () => {
   it("the CLI prints the JSON error on stdout and the plain one on stderr, both with exit 1", () => {
     const tsx = fileURLToPath(new URL("../../node_modules/tsx/dist/cli.mjs", import.meta.url));
     const cli = fileURLToPath(new URL("../../src/cli.ts", import.meta.url));
-    const run = (...flags: string[]) =>
-      spawnSync(process.execPath, [tsx, cli, "check", "assess", "--cwd", repo, ...flags], { encoding: "utf8", env: { ...process.env, HOME: home, USERPROFILE: home } });
+    // Node 22 prints an ExperimentalWarning for node:sqlite on stderr; the assertions check our own stderr only.
+    const nodeOptions = `${process.env.NODE_OPTIONS ?? ""} --disable-warning=ExperimentalWarning`.trim();
+    const env = { ...process.env, HOME: home, USERPROFILE: home, NODE_OPTIONS: nodeOptions };
+    const run = (...flags: string[]) => spawnSync(process.execPath, [tsx, cli, "check", "assess", "--cwd", repo, ...flags], { encoding: "utf8", env });
     const asJson = run("--json");
     expect(asJson.status).toBe(1);
     expect(asJson.stderr).toBe("");
