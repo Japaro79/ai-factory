@@ -37,7 +37,7 @@ describe("loadBlocks", () => {
 
   it("keeps the always-loaded rules within their word budget, so situational procedures live in skills", async () => {
     const words = (await loadBlocks({ withStyle: false, ...isolated() })).reduce((n, b) => n + b.body.split(/\s+/).filter(Boolean).length, 0);
-    expect(words).toBeLessThanOrEqual(4_300);
+    expect(words).toBeLessThanOrEqual(2_300);
   });
 
   it("points only to skills the harness ships", async () => {
@@ -55,8 +55,30 @@ describe("loadBlocks", () => {
       ["feature-flow", "delegated-writers", "checkpoint-review", "factory-defect-report"].map((n) => readFile(join(HARNESS_DIR, "skills", n, "SKILL.md"), "utf8")),
     );
     const all = [...rules, ...skills].join("\n").replace(/\s+/g, " ");
-    for (const phrase of ["Allowed edit surfaces` heading", "report_and_continue", "factory check capture --challenge", "factory gate capture --file", "Route record:", "already_reviewed` means this exact range", "Workers that must return strict JSON", "Turn on only that mechanism"]) {
+    for (const phrase of ["Allowed edit surfaces` heading", "report_and_continue", "factory check capture --challenge", "factory gate capture --file", "Route record:", "already_reviewed` means this exact range", "Workers that must return strict JSON"]) {
       expect(all.split(phrase).length - 1, phrase).toBe(1);
+    }
+  });
+
+  it("keeps every consent, safety limit and high-risk item in the always-loaded rules", async () => {
+    const all = (await loadBlocks({ withStyle: false, ...isolated() })).map((b) => b.body).join("\n").replace(/\s+/g, " ");
+    for (const rule of [
+      "read-only: no edits, writers or implementation artifacts unless the user asks for a change",
+      "None of this is permission to publish, destroy, widen scope or skip a tool's own consent",
+      "Commit only when the user asks",
+      "Push, pull requests and merges are the user's decisions",
+      "Ask before destructive git operations, publishing or irreversible file changes",
+      "only on the user's yes to this change",
+      "never switch it on or off yourself",
+      "never permission to commit, push, merge or release",
+      "never probe the destination to find out",
+      "Never use or initialize an enclosing repository",
+      "ambiguous or conditional, ask one question and stay read-only",
+      "with the new input, against a copy of the base commit",
+      "run all the checks that apply",
+    ]) expect(all, rule).toContain(rule);
+    for (const item of ["1. data or irreversible effects", "2. security:", "3. contracts others consume:", "4. concurrency:", "5. delivery or environment:", "6. anything where no test"]) {
+      expect(all, item).toContain(item);
     }
   });
 
