@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
+import { DiffTooLargeError } from "./candidate.ts";
 import { assess, capture, confirm, findReceipt, parseCriteria, review, type CaptureTarget, type Criterion, type Receipt } from "./flow.ts";
 import { captureGate, reviewGate, runGate, UNSEALED_BLOCKED, UNSEALED_WARNING } from "./gate.ts";
 import { handleHook } from "./hook.ts";
@@ -41,6 +42,8 @@ const readStdin = async () => {
 export const CHECK_USAGE = `factory check <action>
   assess [--base-ref <ref> --committed-only] [--escalate-item <1-6> --escalate-reason "<line>"]
       Risk tier of the current change, whether a review is due, and the consent question to ask. Read-only.
+      Image contents (png, jpg, jpeg, gif, webp) stay out of the diff. A change whose git output passes 64 MB is
+      refused (exit 1); with --json, as {"error":{"code":"diff_too_large",...}} on stdout.
   review --lenses security,failure,clarity,proof --reason "<what you touched and how>" --consent yes
       [--base-ref <ref> --committed-only] [--criteria <file>]
       Freeze the change and print one subagent task per lens (exit 2, outcome review_pending); only after the
@@ -77,8 +80,11 @@ function summarize(r: Receipt): string {
   return lines.join("\n");
 }
 
-/** Runs one `factory check` action and returns what to print (JSON for agents) and the exit code. */
-export async function checkCommand(args: CheckArgs, deps: CheckDeps = {}): Promise<{ code: number; output: string }> {
+/**
+ * Runs one `factory check` action and returns what to print (JSON for agents) and the exit code. `stderr` is set only
+ * when the stream differs from the default, which is stderr for exit code 1.
+ */
+export async function checkCommand(args: CheckArgs, deps: CheckDeps = {}): Promise<{ code: number; output: string; stderr?: boolean }> {
   const settings = deps.settings ?? DEFAULT_GLOBAL_SETTINGS;
   const json = (value: unknown, code = 0) => ({ code, output: JSON.stringify(value, null, 2) });
   const fail = (message: string) => ({ code: 1, output: message });
@@ -160,6 +166,10 @@ export async function checkCommand(args: CheckArgs, deps: CheckDeps = {}): Promi
         return { code: args.action ? 1 : 0, output: CHECK_USAGE };
     }
   } catch (error) {
+    // An agent that asked for JSON parses stdout, so this error goes there as data.
+    if (error instanceof DiffTooLargeError && args.json) {
+      return { ...json({ error: { code: "diff_too_large", limitBytes: error.limitBytes, message: error.message } }, 1), stderr: false };
+    }
     return fail(error instanceof Error ? error.message : String(error));
   }
 }

@@ -8,9 +8,41 @@ import type { FileChange } from "./risk.ts";
 
 const run = promisify(execFile);
 
+const MAX_GIT_OUTPUT = 64 * 1024 * 1024;
+
+export class DiffTooLargeError extends Error {
+  readonly limitBytes = MAX_GIT_OUTPUT;
+  constructor() {
+    super(`The change is too large to assess: git's output passes the ${MAX_GIT_OUTPUT / 1024 / 1024} MB limit. Assess a shorter range or smaller commits.`);
+    this.name = "DiffTooLargeError";
+  }
+}
+
 async function git(cwd: string, args: string[], env?: NodeJS.ProcessEnv): Promise<string> {
-  const { stdout } = await run("git", args, { cwd, env: env ? { ...process.env, ...env } : process.env, maxBuffer: 64 * 1024 * 1024 });
-  return stdout;
+  try {
+    const { stdout } = await run("git", args, { cwd, env: env ? { ...process.env, ...env } : process.env, maxBuffer: MAX_GIT_OUTPUT });
+    return stdout;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") throw new DiffTooLargeError();
+    throw error;
+  }
+}
+
+const IMAGE_EXTENSIONS = ["png", "jpg", "jpeg", "gif", "webp"];
+const imagePathspecs = (magic: string) => IMAGE_EXTENSIONS.map((extension) => `:(${magic})**/*.${extension}`);
+
+/**
+ * The diff reviewers read. `--text` shows source files that .gitattributes marks as binary, but it would also dump image
+ * bytes, so images are diffed without it: git still shows a text file that is merely named like one. Fixed pathspecs,
+ * not a list of the changed paths, which could pass the Windows command-line limit.
+ */
+async function patchBetween(root: string, from: string, to: string, ...options: string[]): Promise<string> {
+  // An inherited GIT_LITERAL_PATHSPECS=1 would read the pathspecs as file names and return an empty patch without an error.
+  const env = { GIT_LITERAL_PATHSPECS: "0" };
+  const diff = (extra: string[], pathspecs: string[]) =>
+    git(root, ["-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", ...options, ...extra, from, to, "--", ...pathspecs], env);
+  const [others, images] = await Promise.all([diff(["--text"], imagePathspecs("top,exclude,icase,glob")), diff([], imagePathspecs("top,icase,glob"))]);
+  return others + images;
 }
 
 /** The exact change under review, frozen as two git trees; reviewers see these bytes and nothing else. */
@@ -145,7 +177,7 @@ export function isSensitivePath(path: string): boolean {
 export async function diffTrees(root: string, from: string, to: string): Promise<{ lines: number; patch: string; paths: string[] }> {
   const [numstat, patch] = await Promise.all([
     git(root, ["-c", "core.quotePath=false", "diff", "--numstat", "--no-renames", "-z", from, to]),
-    git(root, ["-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--text", from, to]),
+    patchBetween(root, from, to),
   ]);
   let lines = 0;
   const paths: string[] = [];
@@ -170,7 +202,7 @@ export async function freezeCandidate(cwd: string, options: FreezeOptions = {}):
 
   const diff = (...args: string[]) =>
     git(root, ["-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", ...args, baseTree, candidateTree]);
-  const [numstat, raw, patch] = await Promise.all([diff("--numstat", "-z"), diff("--raw", "-z"), diff("--unified=3", "--text")]);
+  const [numstat, raw, patch] = await Promise.all([diff("--numstat", "-z"), diff("--raw", "-z"), patchBetween(root, baseTree, candidateTree, "--unified=3")]);
 
   const modes = new Map<string, { oldMode: string; newMode: string }>();
   const rawParts = raw.split("\0");

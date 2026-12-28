@@ -1,9 +1,10 @@
 import { execFileSync } from "node:child_process";
-import { mkdtemp, rm, stat, utimes, writeFile, chmod } from "node:fs/promises";
+import { randomBytes } from "node:crypto";
+import { mkdir, mkdtemp, rm, stat, utimes, writeFile, chmod } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { freezeCandidate } from "../../src/checkpoint/candidate.ts";
+import { diffTrees, freezeCandidate } from "../../src/checkpoint/candidate.ts";
 import { CheckStore } from "../../src/checkpoint/store.ts";
 
 let repo: string;
@@ -148,5 +149,107 @@ describe("freezeCandidate edge cases", () => {
     git("commit", "-q", "-m", "exe");
     const c = await freezeCandidate(repo, { baseRef: "HEAD~1", committedOnly: true });
     expect(c.changes[0]).toMatchObject({ path: "run", oldMode: "000000", newMode: "100755" });
+  });
+});
+
+/** About 40 MB of random bytes: dumped as text, git's output for it passes the 64 MB limit. Generated once. */
+let noise: Buffer | undefined;
+const largeBinary = () => (noise ??= randomBytes(40 * 1024 * 1024));
+/** A small binary file whose content would be recognizable in a patch. */
+const image = (marker: string) => Buffer.from(`\x89PNG\0\0${marker}\n`, "latin1");
+
+describe("freezeCandidate with images", () => {
+  it("assesses a large image, keeping it in the changes and out of the patch", async () => {
+    await writeFile(join(repo, "big.png"), largeBinary());
+    const c = await freezeCandidate(repo);
+    expect(c.changes).toEqual([{ path: "big.png", additions: 0, deletions: 0, addedLines: [], binary: true }]);
+    expect(c.patch).toContain("diff --git a/big.png b/big.png");
+    expect(c.patch).toContain("Binary files /dev/null and b/big.png differ");
+    expect(c.patch.length).toBeLessThan(1000);
+  });
+
+  it("leaves out the bytes of nested and uppercase image names, next to the text changes", async () => {
+    const names = ["root.png", "assets/deep/Photo.JPG", "assets/b.jpeg", "c.Gif", "assets/d.WEBP"];
+    await mkdir(join(repo, "assets", "deep"), { recursive: true });
+    for (const name of names) await writeFile(join(repo, name), image("IMAGE-BYTES"));
+    await writeFile(join(repo, "a.ts"), "export const a = 2;\n");
+    const c = await freezeCandidate(repo);
+    expect(c.changes.map((x) => x.path).sort()).toEqual([...names, "a.ts"].sort());
+    for (const name of names) {
+      expect(c.changes.find((x) => x.path === name)).toMatchObject({ binary: true });
+      expect(c.patch).toContain(`Binary files /dev/null and b/${name} differ`);
+      expect(c.patch.split(`diff --git a/${name} `)).toHaveLength(2);
+    }
+    expect(c.patch).not.toContain("IMAGE-BYTES");
+    expect(c.patch).toContain("+export const a = 2;");
+  });
+
+  it("still shows a text file that is only named like an image, unless it is sensitive", async () => {
+    await mkdir(join(repo, "secrets"));
+    await writeFile(join(repo, "fake.png"), "not really an image\n");
+    await writeFile(join(repo, "secrets", "token.png"), "super-secret-value\n");
+    const c = await freezeCandidate(repo);
+    expect(c.patch).toContain("+not really an image");
+    expect(c.changes.find((x) => x.path === "fake.png")).toMatchObject({ additions: 1, addedLines: ["not really an image"] });
+    expect(c.patch).not.toContain("super-secret-value");
+    expect(c.patch).toContain("content withheld from reviewers");
+  });
+
+  it("still shows in full a source file that .gitattributes marks as binary", async () => {
+    await writeFile(join(repo, ".gitattributes"), "gen.ts binary\na.ts -diff\n");
+    await writeFile(join(repo, "gen.ts"), "export const gen = 1;\n");
+    await writeFile(join(repo, "a.ts"), "export const a = 2;\n");
+    const c = await freezeCandidate(repo);
+    expect(c.patch).toContain("+export const gen = 1;");
+    expect(c.patch).toContain("+export const a = 2;");
+  });
+});
+
+describe("diffTrees with images", () => {
+  it("lists a changed image without putting its bytes in the patch", async () => {
+    const from = (await freezeCandidate(repo)).candidateTree;
+    await writeFile(join(repo, "big.png"), largeBinary());
+    await writeFile(join(repo, "small.PNG"), image("IMAGE-BYTES"));
+    await writeFile(join(repo, "a.ts"), "export const a = 2;\n");
+    const to = (await freezeCandidate(repo)).candidateTree;
+    const d = await diffTrees(repo, from, to);
+    expect(d.paths.sort()).toEqual(["a.ts", "big.png", "small.PNG"]);
+    expect(d.lines).toBe(2);
+    expect(d.patch).toContain("+export const a = 2;");
+    expect(d.patch).toContain("Binary files /dev/null and b/big.png differ");
+    expect(d.patch).toContain("Binary files /dev/null and b/small.PNG differ");
+    expect(d.patch).not.toContain("IMAGE-BYTES");
+  });
+});
+
+describe("freezeCandidate pathspecs", () => {
+  it("still shows the change when literal pathspecs are inherited from the environment", async () => {
+    const from = (await freezeCandidate(repo)).candidateTree;
+    await writeFile(join(repo, "a.ts"), "export const a = 2;\n");
+    await writeFile(join(repo, "i.png"), image("IMAGE-BYTES"));
+    const previous = process.env.GIT_LITERAL_PATHSPECS;
+    process.env.GIT_LITERAL_PATHSPECS = "1";
+    try {
+      const c = await freezeCandidate(repo);
+      const d = await diffTrees(repo, from, c.candidateTree);
+      expect(c.changes.find((x) => x.path === "a.ts")!.addedLines).toEqual(["export const a = 2;"]);
+      for (const patch of [c.patch, d.patch]) {
+        expect(patch).toContain("+export const a = 2;");
+        expect(patch).toContain("Binary files /dev/null and b/i.png differ");
+        expect(patch).not.toContain("IMAGE-BYTES");
+      }
+    } finally {
+      if (previous === undefined) delete process.env.GIT_LITERAL_PATHSPECS;
+      else process.env.GIT_LITERAL_PATHSPECS = previous;
+    }
+  });
+
+  it("shows a file inside a folder named like an image, once", async () => {
+    await mkdir(join(repo, "app", "og.png"), { recursive: true });
+    await writeFile(join(repo, ".gitattributes"), "*.ts binary\n");
+    await writeFile(join(repo, "app", "og.png", "route.ts"), "export const route = 1;\n");
+    const c = await freezeCandidate(repo);
+    expect(c.patch).toContain("+export const route = 1;");
+    expect(c.patch.split("diff --git a/app/og.png/route.ts ")).toHaveLength(2);
   });
 });
