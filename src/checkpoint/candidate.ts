@@ -41,8 +41,11 @@ const MAX_PATHSPEC_CHARS = 16_000;
 const TOO_LARGE_NOTE = "(content not shown: named like an image, is not one, and is over the size limit for showing such files)\n";
 const NOT_UTF8_NOTE = "(content not checked: the file name is not valid UTF-8)\n";
 
-/** Fixed, so that no diff.noprefix or other prefix setting of the user changes the headers the paths are read from. */
-const PREFIXES = ["--src-prefix=a/", "--dst-prefix=b/"];
+/**
+ * What every `git diff` for reviewers needs before `withholdSensitive` can read it: fixed, so that no setting of the user
+ * (diff.noprefix, color.diff, diff.submodule, an external diff…) changes the headers the paths are read from.
+ */
+export const REVIEW_DIFF_OPTIONS = ["--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--submodule=short", "--src-prefix=a/", "--dst-prefix=b/"];
 
 /** One section per file. Only "\n" ends a line: file content may hold "\r" or U+2028 followed by a forged header. */
 const splitSections = (patch: string) => patch.split(/(?<=^|\n)(?=diff --git )/).filter(Boolean);
@@ -175,7 +178,7 @@ async function patchBetween(root: string, from: string, to: string, ...options: 
   // and GIT_ICASE_PATHSPECS=1 would let the pathspec of x.png also select X.PNG.
   const env = { GIT_LITERAL_PATHSPECS: "0", GIT_ICASE_PATHSPECS: "0" };
   const diff: Diff = (extra, pathspecs, old = from, now = to) =>
-    git(root, ["-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--submodule=short", ...PREFIXES, ...options, ...extra, old, now, "--", ...pathspecs], env);
+    git(root, ["-c", "core.quotePath=false", "diff", ...REVIEW_DIFF_OPTIONS, ...options, ...extra, old, now, "--", ...pathspecs], env);
   const [others, images] = await Promise.all([diff(["--text"], imagePathspecs("top,exclude,icase,glob")), diff([], imagePathspecs("top,icase,glob"))]);
   const list = (format: string[]) =>
     git(root, ["-c", "core.quotePath=false", "diff", "--no-ext-diff", "--no-textconv", "--no-renames", ...format, from, to, "--", ...imagePathspecs("top,icase,glob")], env);
@@ -321,6 +324,8 @@ export function isSensitivePath(path: string): boolean {
   );
 }
 
+const MAX_PARALLEL_LISTINGS = 8;
+
 /** The empty blob, in git's two hash formats: an empty sensitive file is not the original of every empty file. */
 const EMPTY_BLOBS = ["e69de29bb2d1d6434b8b29ae775ad8c2e48c5391", "473a0f4c3be8a93681a267e3b1e9a7dcda1185436fe141f7749120a303721813"];
 
@@ -332,13 +337,17 @@ async function sensitiveCopies(root: string, from: string, to: string, others: s
   const originals = new Map<string, string>();
   // Every file of the repository, changed or not, so this list has no size limit of its own.
   const list = (tree: string) => git(root, ["ls-tree", "-r", "-z", "--full-tree", tree], undefined, Infinity);
-  for (const listing of await Promise.all([...new Set([from, to, ...others])].map(list))) {
-    for (const entry of listing.split("\0")) {
-      // "<mode> <type> <id>\t<path>"
-      const tab = entry.indexOf("\t");
-      const path = entry.slice(tab + 1);
-      const id = entry.slice(0, tab).split(" ")[2];
-      if (id && isSensitivePath(path) && !EMPTY_BLOBS.includes(id) && !originals.has(id)) originals.set(id, path);
+  const trees = [...new Set([from, to, ...others])];
+  // A few at a time: `others` may hold every commit of a branch.
+  for (let i = 0; i < trees.length; i += MAX_PARALLEL_LISTINGS) {
+    for (const listing of await Promise.all(trees.slice(i, i + MAX_PARALLEL_LISTINGS).map(list))) {
+      for (const entry of listing.split("\0")) {
+        // "<mode> <type> <id>\t<path>"
+        const tab = entry.indexOf("\t");
+        const path = entry.slice(tab + 1);
+        const id = entry.slice(0, tab).split(" ")[2];
+        if (id && isSensitivePath(path) && !EMPTY_BLOBS.includes(id) && !originals.has(id)) originals.set(id, path);
+      }
     }
   }
   const copies = new Map<string, string>();
@@ -365,6 +374,14 @@ function forReviewers(sections: PatchSection[], copies: Map<string, string>): st
       return `${header!.trimEnd()}\n(content withheld from reviewers: ${reason})\n`;
     })
     .join("");
+}
+
+/**
+ * A diff from `from` to `to` made with `REVIEW_DIFF_OPTIONS`, as reviewers may read it. Copies of the sensitive files of
+ * `others` are withheld too.
+ */
+export async function withholdSensitive(root: string, from: string, to: string, patch: string, others: string[] = []): Promise<string> {
+  return forReviewers(splitPatch(patch), await sensitiveCopies(root, from, to, others));
 }
 
 /** One entry of `git diff --numstat -z`; the path is the rest of it, which may hold tabs. */

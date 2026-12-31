@@ -3,6 +3,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import type { Workspace, WorkspaceManager } from "../application/ports.ts";
 import type { ChangedFile, DiffSummary, FileStatus, Task } from "../domain/types.ts";
+import { REVIEW_DIFF_OPTIONS, withholdSensitive } from "../checkpoint/candidate.ts";
 import { GATE_SKIP_ENV } from "../checkpoint/gate.ts";
 import { exec, execOk } from "./shell.ts";
 
@@ -73,13 +74,21 @@ export class GitWorktrees implements WorkspaceManager {
     return true;
   }
 
+  /** The patch goes to the reviewer models, so it never holds the content of sensitive files or of their exact copies. */
   async diff(ws: Workspace): Promise<{ summary: DiffSummary; patch: string }> {
-    const range = `${ws.baseRef}...HEAD`;
-    const [numstat, nameStatus, patch] = await Promise.all([
+    // Commit ids, not names: a file called HEAD would make git refuse the name as ambiguous.
+    const head = (await execOk("git", ["-C", ws.path, "rev-parse", "HEAD"])).trim();
+    const base = (await execOk("git", ["-C", ws.path, "merge-base", ws.baseRef, head])).trim();
+    const range = `${base}..${head}`;
+    const [numstat, nameStatus, full, commits] = await Promise.all([
       execOk("git", ["-C", ws.path, "diff", "--no-renames", "--numstat", range]),
       execOk("git", ["-C", ws.path, "diff", "--no-renames", "--name-status", range]),
-      execOk("git", ["-C", ws.path, "diff", "--no-renames", range]),
+      // Quoted names are ASCII: a raw one may arrive damaged, split between two chunks of output, and miss its rule.
+      execOk("git", ["-C", ws.path, "-c", "core.quotePath=true", "diff", ...REVIEW_DIFF_OPTIONS, range]),
+      execOk("git", ["-C", ws.path, "rev-list", range]),
     ]);
+    // Each round is a commit: a key added in one and renamed in a later one is in neither end of the range.
+    const patch = await withholdSensitive(ws.path, base, head, full, commits.split("\n").filter(Boolean));
     return {
       summary: { files: parseDiff(numstat, nameStatus) },
       patch: patch.length > MAX_PATCH_CHARS ? `${patch.slice(0, MAX_PATCH_CHARS)}\n... (patch truncated)` : patch,
