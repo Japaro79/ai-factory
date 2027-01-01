@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import { inspectBlobs } from "./imageContent.ts";
 import type { FileChange } from "./risk.ts";
+import { SensitiveContent } from "./sensitiveContent.ts";
 
 const run = promisify(execFile);
 
@@ -329,49 +330,113 @@ const MAX_PARALLEL_LISTINGS = 8;
 /** The empty blob, in git's two hash formats: an empty sensitive file is not the original of every empty file. */
 const EMPTY_BLOBS = ["e69de29bb2d1d6434b8b29ae775ad8c2e48c5391", "473a0f4c3be8a93681a267e3b1e9a7dcda1185436fe141f7749120a303721813"];
 
-/**
- * The files changed between two trees whose old or new content is exactly that of a sensitive file, with that file's
- * path: a renamed or copied key. The sensitive file may be in either tree, changed or not, or in one of `others`.
- */
-async function sensitiveCopies(root: string, from: string, to: string, others: string[]): Promise<Map<string, string>> {
-  const originals = new Map<string, string>();
+export interface SensitiveFiles {
+  /** The path of each sensitive file, by the git id of its content. */
+  ids: Map<string, string>;
+  content: SensitiveContent;
+}
+
+/** The content of several blobs, read with one git process. One that the repository lacks is left out. */
+async function readBlobs(root: string, ids: string[]): Promise<Map<string, string>> {
+  const blobs = new Map<string, string>();
+  if (!ids.length) return blobs;
+  const reading = run("git", ["cat-file", "--batch"], { cwd: root, maxBuffer: Infinity, encoding: "buffer" });
+  reading.child.stdin!.on("error", () => {}); // git's own failure says why
+  reading.child.stdin!.end(ids.map((id) => `${id}\n`).join(""));
+  const { stdout } = await reading;
+  let at = 0;
+  for (const id of ids) {
+    // "<id> blob <size>\n<content>\n", or "<id> missing\n"
+    const end = stdout.indexOf(10, at);
+    const header = stdout.toString("latin1", at, end);
+    if (header === `${id} missing`) {
+      at = end + 1;
+      continue;
+    }
+    const size = / blob (\d+)$/.exec(header)?.[1];
+    if (size === undefined) throw new Error(`git cat-file did not return the content of ${id}`);
+    blobs.set(id, stdout.toString("utf8", end + 1, end + 1 + Number(size)));
+    at = end + 1 + Number(size) + 1;
+  }
+  return blobs;
+}
+
+/** The sensitive files of several trees or commits, changed or not. */
+export async function sensitiveFiles(root: string, trees: string[]): Promise<SensitiveFiles> {
+  const ids = new Map<string, string>();
+  const blobs: string[] = [];
   // Every file of the repository, changed or not, so this list has no size limit of its own.
   const list = (tree: string) => git(root, ["ls-tree", "-r", "-z", "--full-tree", tree], undefined, Infinity);
-  const trees = [...new Set([from, to, ...others])];
-  // A few at a time: `others` may hold every commit of a branch.
-  for (let i = 0; i < trees.length; i += MAX_PARALLEL_LISTINGS) {
-    for (const listing of await Promise.all(trees.slice(i, i + MAX_PARALLEL_LISTINGS).map(list))) {
+  const unique = [...new Set(trees)];
+  // A few at a time: `trees` may hold every commit of a branch.
+  for (let i = 0; i < unique.length; i += MAX_PARALLEL_LISTINGS) {
+    for (const listing of await Promise.all(unique.slice(i, i + MAX_PARALLEL_LISTINGS).map(list))) {
       for (const entry of listing.split("\0")) {
         // "<mode> <type> <id>\t<path>"
         const tab = entry.indexOf("\t");
         const path = entry.slice(tab + 1);
-        const id = entry.slice(0, tab).split(" ")[2];
-        if (id && isSensitivePath(path) && !EMPTY_BLOBS.includes(id) && !originals.has(id)) originals.set(id, path);
+        const [, type, id] = entry.slice(0, tab).split(" ");
+        if (!id || !isSensitivePath(path) || EMPTY_BLOBS.includes(id) || ids.has(id)) continue;
+        ids.set(id, path);
+        if (type === "blob") blobs.push(id);
       }
     }
   }
+  const contents = await readBlobs(root, blobs);
+  return { ids, content: new SensitiveContent([...contents].map(([id, text]) => ({ path: ids.get(id)!, content: text }))) };
+}
+
+/** The files changed between two trees whose old or new content is exactly that of a sensitive file, with that file's path. */
+async function sensitiveCopies(root: string, from: string, to: string, ids: Map<string, string>): Promise<Map<string, string>> {
   const copies = new Map<string, string>();
-  if (!originals.size) return copies;
+  if (!ids.size) return copies;
   const raw = (await git(root, ["diff", "--no-ext-diff", "--no-renames", "--raw", "-z", "--no-abbrev", from, to])).split("\0");
   for (let i = 0; i + 1 < raw.length; i += 2) {
-    const id = raw[i]!.split(" ").slice(2, 4).find((blob) => originals.has(blob));
-    if (id) copies.set(raw[i + 1]!, originals.get(id)!);
+    const id = raw[i]!.split(" ").slice(2, 4).find((blob) => ids.has(blob));
+    if (id) copies.set(raw[i + 1]!, ids.get(id)!);
   }
   return copies;
 }
 
+export const withheldNote = (reason: string, original?: string) =>
+  `(content withheld from reviewers: ${reason}${original === undefined ? "" : `, ${JSON.stringify(original)}`})`;
+export const SENSITIVE_FILE = "sensitive file";
+export const EDITED_COPY = "most of what it shows is in a sensitive file";
+export const withheldLine = (original: string) => `(line withheld from reviewers: it holds a secret of a sensitive file, ${JSON.stringify(original)})`;
+
+/** The lines after a section's header, with a note in place of those that hold a secret. */
+function withoutSecrets(lines: string[], content: SensitiveContent): string[] {
+  return lines.map((line) => {
+    // "@@ -1,2 +1,3 @@ <an earlier line of the file>". Git may cut that line, and a part of a secret is not recognized.
+    const mark = /^@@ .*? @@/.exec(line)?.[0];
+    if (mark !== undefined) return mark;
+    const original = content.secretIn(line.slice(1));
+    return original === undefined ? line : line.slice(0, 1) + withheldLine(original);
+  });
+}
+
 /**
- * The diff reviewers read: sensitive files and their exact copies keep their header but never their content, nor does a
- * file whose path cannot be read. A copy names its original, so that code cannot be hidden by a copy without a trace.
+ * The diff reviewers read: sensitive files and their copies, exact or edited, keep their header but never their content,
+ * nor does a file whose path cannot be read. In any other file, only the lines that hold a secret of a sensitive file are
+ * withheld. Each note names the original, so that code cannot be hidden by a copy without a trace. With sensitive files in
+ * the repository, hunk headers lose the line that git repeats in them.
  */
-function forReviewers(sections: PatchSection[], copies: Map<string, string>): string {
+async function forReviewers(root: string, from: string, to: string, sections: PatchSection[], others: string[]): Promise<string> {
+  const { ids, content } = await sensitiveFiles(root, [from, to, ...others]);
+  const copies = await sensitiveCopies(root, from, to, ids);
   return sections
     .map(({ path, text }) => {
-      const [header, ...hunks] = text.split(/\n(?=@@)/);
-      const original = path === undefined || isSensitivePath(path) ? undefined : copies.get(path);
-      if (!hunks.length || (path !== undefined && !isSensitivePath(path) && original === undefined)) return text;
-      const reason = original === undefined ? "sensitive file" : `its old or new content is that of a sensitive file, ${JSON.stringify(original)}`;
-      return `${header!.trimEnd()}\n(content withheld from reviewers: ${reason})\n`;
+      const start = text.search(/\n(?=@@)/);
+      if (start === -1) return text;
+      const withheld = (note: string) => `${text.slice(0, start).trimEnd()}\n${note}\n`;
+      if (path === undefined || isSensitivePath(path)) return withheld(withheldNote(SENSITIVE_FILE));
+      const exact = copies.get(path);
+      if (exact !== undefined) return withheld(withheldNote("its old or new content is that of a sensitive file", exact));
+      if (!ids.size) return text;
+      const lines = text.slice(start + 1).split("\n");
+      const edited = content.copyOf(lines.filter((line) => /^[-+ ]/.test(line)).map((line) => line.slice(1)));
+      if (edited !== undefined) return withheld(withheldNote(EDITED_COPY, edited));
+      return `${text.slice(0, start + 1)}${withoutSecrets(lines, content).join("\n")}`;
     })
     .join("");
 }
@@ -381,7 +446,7 @@ function forReviewers(sections: PatchSection[], copies: Map<string, string>): st
  * `others` are withheld too.
  */
 export async function withholdSensitive(root: string, from: string, to: string, patch: string, others: string[] = []): Promise<string> {
-  return forReviewers(splitPatch(patch), await sensitiveCopies(root, from, to, others));
+  return forReviewers(root, from, to, splitPatch(patch), others);
 }
 
 /** One entry of `git diff --numstat -z`; the path is the rest of it, which may hold tabs. */
@@ -395,10 +460,9 @@ function numstatEntry(entry: string): { added: string; deleted: string; path: st
  * Copies of the sensitive files of `others` are withheld too.
  */
 export async function diffTrees(root: string, from: string, to: string, others: string[] = []): Promise<{ lines: number; patch: string; paths: string[] }> {
-  const [numstat, patch, copies] = await Promise.all([
+  const [numstat, patch] = await Promise.all([
     git(root, ["-c", "core.quotePath=false", "diff", "--numstat", "--no-renames", "-z", from, to]),
     patchBetween(root, from, to),
-    sensitiveCopies(root, from, to, others),
   ]);
   let lines = 0;
   const paths: string[] = [];
@@ -407,7 +471,7 @@ export async function diffTrees(root: string, from: string, to: string, others: 
     if (path) paths.push(path);
     if (added !== "-") lines += Number(added) + Number(deleted);
   }
-  return { lines, patch: forReviewers(splitPatch(patch), copies), paths };
+  return { lines, patch: await withholdSensitive(root, from, to, patch, others), paths };
 }
 
 /** `others`: more trees whose sensitive files must not reach the reviewers through a copy. */
@@ -424,11 +488,10 @@ export async function freezeCandidate(cwd: string, options: FreezeOptions = {}, 
 
   const diff = (...args: string[]) =>
     git(root, ["-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", ...args, baseTree, candidateTree]);
-  const [numstat, raw, patch, copies] = await Promise.all([
+  const [numstat, raw, patch] = await Promise.all([
     diff("--numstat", "-z"),
     diff("--raw", "-z"),
     patchBetween(root, baseTree, candidateTree, "--unified=3"),
-    sensitiveCopies(root, baseTree, candidateTree, others),
   ]);
 
   const modes = new Map<string, { oldMode: string; newMode: string }>();
@@ -463,5 +526,5 @@ export async function freezeCandidate(cwd: string, options: FreezeOptions = {}, 
   }
 
   const identity = createHash("sha256").update(`${baseTree}:${candidateTree}`).digest("hex");
-  return { root, baseTree, candidateTree, identity, changes, patch: forReviewers(sections, copies) };
+  return { root, baseTree, candidateTree, identity, changes, patch: await forReviewers(root, baseTree, candidateTree, sections, others) };
 }

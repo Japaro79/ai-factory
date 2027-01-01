@@ -74,7 +74,7 @@ export class GitWorktrees implements WorkspaceManager {
     return true;
   }
 
-  /** The patch goes to the reviewer models, so it never holds the content of sensitive files or of their exact copies. */
+  /** The patch goes to the reviewer models, so it never holds the content of sensitive files or of their copies. */
   async diff(ws: Workspace): Promise<{ summary: DiffSummary; patch: string }> {
     // Commit ids, not names: a file called HEAD would make git refuse the name as ambiguous.
     const head = (await execOk("git", ["-C", ws.path, "rev-parse", "HEAD"])).trim();
