@@ -66,6 +66,12 @@ export class FakeWorkspaces implements WorkspaceManager {
   async diff() {
     return { summary: this.diffSummary, patch: "diff --git a b" };
   }
+  /** Review copies made and not removed yet. */
+  openCopies = 0;
+  async reviewCopy(ws: Workspace) {
+    this.openCopies++;
+    return { ws: { ...ws, path: `${ws.path}-review` }, remove: async () => void this.openCopies-- };
+  }
   async push() {
     this.pushed = true;
   }

@@ -1,9 +1,10 @@
 import { existsSync } from "node:fs";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, rm, rmdir, writeFile } from "node:fs/promises";
 import { basename, dirname, join, resolve, sep } from "node:path";
-import type { Workspace, WorkspaceManager } from "../application/ports.ts";
+import type { ReviewCopy, Workspace, WorkspaceManager } from "../application/ports.ts";
 import type { ChangedFile, DiffSummary, FileStatus, Task } from "../domain/types.ts";
 import { REVIEW_DIFF_OPTIONS, withholdSensitive } from "../checkpoint/candidate.ts";
+import { writeReviewCopy } from "../checkpoint/reviewCopy.ts";
 import { GATE_SKIP_ENV } from "../checkpoint/gate.ts";
 import { exec, execOk } from "./shell.ts";
 
@@ -74,21 +75,49 @@ export class GitWorktrees implements WorkspaceManager {
     return true;
   }
 
+  /** Commit ids, not names: a file called HEAD would make git refuse the name as ambiguous. */
+  private async reviewedRange(ws: Workspace): Promise<{ base: string; head: string; commits: string[] }> {
+    const head = await this.headCommit(ws);
+    const base = (await execOk("git", ["-C", ws.path, "merge-base", ws.baseRef, head])).trim();
+    // Each round is a commit: a key added in one and renamed in a later one is in neither end of the range.
+    const commits = (await execOk("git", ["-C", ws.path, "rev-list", `${base}..${head}`])).split("\n").filter(Boolean);
+    return { base, head, commits };
+  }
+
+  /**
+   * The reviewers read this copy, never the worktree: a search over a folder cannot find a secret that is not there. It
+   * lives next to the worktree, in a folder of its own so that it never replaces one of the user's.
+   */
+  async reviewCopy(ws: Workspace): Promise<ReviewCopy> {
+    const parent = join(dirname(ws.path), ".review");
+    const path = join(parent, basename(ws.path));
+    const remove = async () => {
+      // Windows may hold a file for a moment after its reader ends.
+      await rm(path, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+      await rmdir(parent).catch(() => {}); // another task's copy may be there
+    };
+    await remove();
+    try {
+      const { base, head, commits } = await this.reviewedRange(ws);
+      await writeReviewCopy(ws.path, head, path, [base, ...commits]);
+    } catch (error) {
+      await remove().catch(() => {}); // the first error says what went wrong; the next copy clears the rest
+      throw error;
+    }
+    return { ws: { ...ws, path }, remove };
+  }
+
   /** The patch goes to the reviewer models, so it never holds the content of sensitive files or of their copies. */
   async diff(ws: Workspace): Promise<{ summary: DiffSummary; patch: string }> {
-    // Commit ids, not names: a file called HEAD would make git refuse the name as ambiguous.
-    const head = (await execOk("git", ["-C", ws.path, "rev-parse", "HEAD"])).trim();
-    const base = (await execOk("git", ["-C", ws.path, "merge-base", ws.baseRef, head])).trim();
+    const { base, head, commits } = await this.reviewedRange(ws);
     const range = `${base}..${head}`;
-    const [numstat, nameStatus, full, commits] = await Promise.all([
+    const [numstat, nameStatus, full] = await Promise.all([
       execOk("git", ["-C", ws.path, "diff", "--no-renames", "--numstat", range]),
       execOk("git", ["-C", ws.path, "diff", "--no-renames", "--name-status", range]),
       // Quoted names are ASCII: a raw one may arrive damaged, split between two chunks of output, and miss its rule.
       execOk("git", ["-C", ws.path, "-c", "core.quotePath=true", "diff", ...REVIEW_DIFF_OPTIONS, range]),
-      execOk("git", ["-C", ws.path, "rev-list", range]),
     ]);
-    // Each round is a commit: a key added in one and renamed in a later one is in neither end of the range.
-    const patch = await withholdSensitive(ws.path, base, head, full, commits.split("\n").filter(Boolean));
+    const patch = await withholdSensitive(ws.path, base, head, full, commits);
     return {
       summary: { files: parseDiff(numstat, nameStatus) },
       patch: patch.length > MAX_PATCH_CHARS ? `${patch.slice(0, MAX_PATCH_CHARS)}\n... (patch truncated)` : patch,
