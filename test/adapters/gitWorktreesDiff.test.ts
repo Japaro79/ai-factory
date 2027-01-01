@@ -1,10 +1,23 @@
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { dirname, join, relative } from "node:path";
+import { pathToFileURL } from "node:url";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { writeReviewCopy } from "../../src/checkpoint/reviewCopy.ts";
 import { GitWorktrees } from "../../src/adapters/gitWorktrees.ts";
 import { execOk } from "../../src/adapters/shell.ts";
 import type { Workspace } from "../../src/application/ports.ts";
+
+// The real functions, which one test makes fail.
+vi.mock("node:fs/promises", async (original) => {
+  const real = await original<typeof import("node:fs/promises")>();
+  return { ...real, rm: vi.fn(real.rm) };
+});
+vi.mock("../../src/checkpoint/reviewCopy.ts", async (original) => {
+  const real = await original<typeof import("../../src/checkpoint/reviewCopy.ts")>();
+  return { writeReviewCopy: vi.fn(real.writeReviewCopy) };
+});
 
 const WITHHELD = "(content withheld from reviewers: sensitive file)";
 
@@ -314,5 +327,154 @@ describe("hunk headers next to sensitive files", () => {
     } finally {
       await rm(repo, { recursive: true, force: true });
     }
+  });
+});
+
+describe("GitWorktrees.reviewCopy gives the reviewers a copy without secrets", () => {
+  let parent: string;
+  let repo: string;
+  const git = (...args: string[]) => execOk("git", ["-C", repo, ...args]);
+  const write = async (path: string, content: string) => {
+    await mkdir(dirname(join(repo, path)), { recursive: true });
+    await writeFile(join(repo, path), content);
+  };
+  const commit = async () => {
+    await git("add", "-A");
+    await git("commit", "-q", "-m", "change");
+    return (await git("rev-parse", "HEAD")).trim();
+  };
+  const copyFrom = (baseRef: string) => new GitWorktrees(repo, "main").reviewCopy({ path: repo, branch: "main", baseRef });
+
+  beforeEach(async () => {
+    parent = await mkdtemp(join(tmpdir(), "factory-copy-"));
+    repo = join(parent, "factory-7");
+    await mkdir(repo);
+    await git("init", "-q", "-b", "main");
+    await git("config", "user.email", "factory@example.test");
+    await git("config", "user.name", "factory");
+    await git("config", "core.autocrlf", "false");
+  });
+
+  afterEach(async () => {
+    await rm(parent, { recursive: true, force: true });
+  });
+
+  /** Every file under a folder, with its content. */
+  async function contents(root: string): Promise<Record<string, string>> {
+    const files: Record<string, string> = {};
+    for (const entry of await readdir(root, { recursive: true, withFileTypes: true })) {
+      const path = join(entry.parentPath, entry.name);
+      if (!entry.isDirectory()) files[relative(root, path).replaceAll("\\", "/")] = entry.isFile() ? await readFile(path, "utf8") : "(not a file)";
+    }
+    return files;
+  }
+
+  it("holds the committed files, and notes in place of sensitive files, copies, lines with secrets and links", async () => {
+    await write(".env", "API_KEY=FAKE-key-1\nA_HOST=FAKE-host\nA_USER=FAKE-user\n");
+    await write("old.key", "FAKE-OLD\n");
+    await write(".gitignore", "ignored/\n");
+    await write("src/ñ a.ts", "one()\ncall('FAKE-key-1')\ntwo()\n");
+    const base = await commit();
+    await rm(join(repo, "old.key"));
+    await write("moved.txt", "FAKE-OLD\n");
+    await write("edited.txt", "A_HOST=FAKE-host\nA_USER=FAKE-user\nnew=FAKE-new\n");
+    await write("ignored/.env", "FAKE-IGNORED\n");
+    await write("ignored/out.txt", "FAKE-IGNORED\n");
+    const link = (await execOk("git", ["-C", repo, "hash-object", "-w", "--stdin"], { input: "../../outside.txt" })).trim();
+    await git("add", "-A");
+    await git("update-index", "--add", "--cacheinfo", `120000,${link},link.txt`);
+    await git("commit", "-q", "-m", "change");
+    const before = [await git("status", "--porcelain"), await git("rev-parse", "HEAD")];
+
+    const copy = await copyFrom(base);
+    expect(copy.ws).toMatchObject({ branch: "main", baseRef: base });
+    expect(relative(repo, copy.ws.path).startsWith("..")).toBe(true);
+    expect(await contents(copy.ws.path)).toEqual({
+      ".env": "(content withheld from reviewers: sensitive file)\n",
+      ".gitignore": "ignored/\n",
+      "edited.txt": '(content withheld from reviewers: most of what it shows is in a sensitive file, ".env")\n',
+      "link.txt": "../../outside.txt",
+      "moved.txt": '(content withheld from reviewers: its content is that of a sensitive file, "old.key")\n',
+      "src/ñ a.ts": 'one()\n(line withheld from reviewers: it holds a secret of a sensitive file, ".env")\ntwo()\n',
+    });
+    expect([await git("status", "--porcelain"), await git("rev-parse", "HEAD")]).toEqual(before);
+
+    await copy.remove();
+    expect(await readdir(parent)).toEqual(["factory-7"]);
+  });
+
+  it.each([".gitattributes", ".git/info/attributes", "core.attributesFile"])("runs no git filter set in %s, so an encrypted file stays encrypted", async (place) => {
+    const file = place === "core.attributesFile" ? "../attributes" : place;
+    if (place === "core.attributesFile") await git("config", place, join(parent, "attributes"));
+    await write(file, "*.txt filter=crypt\n");
+    await git("config", "filter.crypt.clean", "sed s/FAKE-plain/encrypted/");
+    await git("config", "filter.crypt.smudge", "sed s/encrypted/FAKE-plain/");
+    await write("a.txt", "FAKE-plain\n");
+    const copy = await copyFrom(await commit());
+    expect((await contents(copy.ws.path))["a.txt"]).toBe("encrypted\n");
+  });
+
+  it("copies files whose names are not UTF-8, and withholds the sensitive ones", async () => {
+    await write(".env", "API_KEY=FAKE-key-1\n");
+    await write("blob", "one()\ncall('FAKE-key-1')\n");
+    const text = (await git("hash-object", "-w", "blob")).trim();
+    await write("blob", "FAKE-body\n");
+    const key = (await git("hash-object", "-w", "blob")).trim();
+    await rm(join(repo, "blob"));
+    await git("add", "-A");
+    const names = `100644 ${text}\tcaf\xe9.txt\x00100644 ${key}\tcaf\xe9.key\0`;
+    execFileSync("git", ["-C", repo, "update-index", "-z", "--index-info"], { input: Buffer.from(names, "latin1") });
+    await git("commit", "-q", "-m", "change");
+    const copy = await copyFrom(await git("rev-parse", "HEAD").then((head) => head.trim()));
+    const texts = await Promise.all((await readdir(copy.ws.path, { encoding: "buffer" })).map((name) => readFile(Buffer.concat([Buffer.from(`${copy.ws.path}/`), name]), "utf8")));
+    expect(texts).toHaveLength(3);
+    expect(texts.filter((text) => text.includes("FAKE-"))).toEqual([]);
+    expect(texts.filter((text) => text.startsWith("(content withheld"))).toHaveLength(2);
+    expect(texts.filter((text) => text.startsWith("one()\n(line withheld"))).toHaveLength(1);
+  });
+
+  it("copies a commit with names that differ only in case", async () => {
+    await write("a.txt", "x\n");
+    const base = await commit();
+    const id = (await git("rev-parse", "HEAD:a.txt")).trim();
+    await git("config", "core.ignorecase", "false");
+    for (const name of ["README.md", "readme.md"]) await git("update-index", "--add", "--cacheinfo", `100644,${id},${name}`);
+    await git("commit", "-q", "-m", "case");
+    const copy = await copyFrom(base);
+    const files = await contents(copy.ws.path);
+    expect(files["a.txt"]).toBe("x\n");
+    expect(Object.keys(files).some((name) => name.toLowerCase() === "readme.md")).toBe(true);
+  });
+
+  it("says which files a partial clone has not downloaded", async () => {
+    await write("a.txt", "x\n");
+    await write("far/b.txt", "y\n");
+    await commit();
+    await git("config", "uploadpack.allowFilter", "true");
+    const source = repo;
+    repo = join(parent, "partial");
+    await execOk("git", ["clone", "-q", "--filter=blob:none", "--sparse", pathToFileURL(source).href, repo]);
+    const copy = await copyFrom((await git("rev-parse", "HEAD")).trim());
+    expect(await contents(copy.ws.path)).toEqual({ "a.txt": "x\n", "far/b.txt": "(content not shown: this partial clone has not downloaded it)\n" });
+  });
+
+  it("says why a copy failed, also when what it left cannot be removed", async () => {
+    await write("a.txt", "one\n");
+    const base = await commit();
+    vi.mocked(writeReviewCopy).mockImplementationOnce(async (_root, _commit, target) => {
+      await mkdir(target, { recursive: true });
+      vi.mocked(rm).mockRejectedValueOnce(new Error("EBUSY"));
+      throw new Error("the first error");
+    });
+    await expect(copyFrom(base)).rejects.toThrow("the first error");
+  });
+
+  it("replaces a copy left by a run that was stopped", async () => {
+    await write("a.txt", "one\n");
+    const base = await commit();
+    const left = await copyFrom(base);
+    await writeFile(join(left.ws.path, "stale.txt"), "stale\n");
+    const copy = await copyFrom(base);
+    expect(await contents(copy.ws.path)).toEqual({ "a.txt": "one\n" });
   });
 });

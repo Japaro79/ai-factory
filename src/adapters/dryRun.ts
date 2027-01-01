@@ -74,6 +74,9 @@ export class NoPushWorkspaces implements WorkspaceManager {
   diff(ws: Workspace) {
     return this.inner.diff(ws);
   }
+  reviewCopy(ws: Workspace) {
+    return this.inner.reviewCopy(ws);
+  }
   async push(ws: Workspace) {
     console.log(`  [dry-run] would push ${ws.branch}`);
   }

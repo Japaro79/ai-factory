@@ -43,12 +43,19 @@ export interface Workspace {
   baseRef: string;
 }
 
+export interface ReviewCopy {
+  ws: Workspace;
+  remove(): Promise<void>;
+}
+
 export interface WorkspaceManager {
   create(task: Task): Promise<Workspace>;
   writeFile(ws: Workspace, relativePath: string, content: string): Promise<void>;
   /** Stages and commits everything; returns false when there was nothing to commit. */
   commitAll(ws: Workspace, message: string): Promise<boolean>;
   diff(ws: Workspace): Promise<{ summary: DiffSummary; patch: string }>;
+  /** The committed files for the reviewers to read, without the content of sensitive files. The caller removes it. */
+  reviewCopy(ws: Workspace): Promise<ReviewCopy>;
   push(ws: Workspace): Promise<void>;
   /** The commit at the workspace head. */
   headCommit(ws: Workspace): Promise<string>;

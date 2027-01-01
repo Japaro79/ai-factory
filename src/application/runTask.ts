@@ -150,7 +150,8 @@ export async function runTask(externalId: number, deps: FactoryDeps, settings: F
         break;
       }
 
-      const review = await runReviews(task, spec, patch, ws, reviewers, audit, budget);
+      const copy = await workspaces.reviewCopy(ws);
+      const review = await runReviews(task, spec, patch, copy.ws, reviewers, audit, budget).finally(() => safely(copy.remove));
       verdicts = review.verdicts;
       missingLenses = review.missing;
 

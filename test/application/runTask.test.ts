@@ -354,4 +354,17 @@ describe("runTask", () => {
     expect(outcome).toMatchObject({ status: "failed", reason: "builder blocked: issue is ambiguous" });
     expect(d.source.comments[0]).toContain("issue is ambiguous");
   });
+
+  it("gives the reviewers a copy, never the worktree, and removes it, also when a reviewer fails", async () => {
+    const seen: string[] = [];
+    const watching = (lens: "security" | "ux" | "ui" | "code") => {
+      const inner = passing(lens);
+      return { lens, review: async (_: unknown, ws: { path: string }) => (seen.push(ws.path), lens === "ux" ? Promise.reject(new Error("down")) : inner.review()) };
+    };
+    const workspaces = new FakeWorkspaces();
+    const d = deps({ workspaces, reviewers: [watching("security"), watching("ux"), watching("ui"), watching("code")] });
+    await runTask(7, d, { ...settings, maxRounds: 2 });
+    expect(seen).toEqual(Array(8).fill("/tmp/ws-review"));
+    expect(workspaces.openCopies).toBe(0);
+  });
 });

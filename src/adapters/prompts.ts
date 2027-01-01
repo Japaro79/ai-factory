@@ -165,7 +165,10 @@ export function reviewerPrompt(p: { task: Task; spec: Spec; patch: string; lens:
     p.patch,
     "</diff>",
     "",
-    "You may Read/Glob/Grep the worktree for context. Return summary (one sentence) and findings.",
+    "You may Read/Glob/Grep the current directory for context: a copy of the committed files, without installed dependencies",
+    "or generated files that git ignores. The factory replaced sensitive content with a note that starts with",
+    '"(content withheld from reviewers" or "(line withheld from reviewers", here and in the diff; "(content not shown" marks a file it could not read. A note is not a defect in',
+    "itself, but report ordinary code that holds a secret, and code that a note seems to hide. Return summary (one sentence) and findings.",
   ].join("\n");
 }
 
