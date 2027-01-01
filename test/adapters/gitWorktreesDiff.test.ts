@@ -255,4 +255,64 @@ describe("GitWorktrees.diff withholds sensitive files from the reviewers", () =>
     expect(patch.endsWith("\n... (patch truncated)")).toBe(true);
     expect(patch.length).toBeLessThan(200_100);
   });
+
+  it("withholds an edited copy of a sensitive file, and names the original", async () => {
+    await write(".env", "DB_HOST=FAKE-host\nDB_USER=FAKE-user\nDB_PASSWORD=FAKE-pass1\nMODE=FAKE-mode\n");
+    await write("notes.txt", "before\n");
+    const base = await commit();
+    await write("backup.txt", "DB_HOST=FAKE-host\nDB_USER=FAKE-user\nDB_PASSWORD=FAKE-other\nMODE=FAKE-mode\nEXTRA=1234\n");
+    await write("notes.txt", "after\n");
+    await commit();
+
+    const { patch } = await diffFrom(base);
+    expect(patch).not.toContain("FAKE-");
+    expect(patch).toContain('(content withheld from reviewers: most of what it shows is in a sensitive file, ".env")');
+    expect(patch).toContain("-before\n+after\n");
+  });
+
+  it("withholds only the lines of ordinary code that hold a secret of a sensitive file, hunk headers included", async () => {
+    await write(".env", "API_KEY=FAKE-key-1\n");
+    const code = ["key = 'FAKE-key-1'", ...Array.from({ length: 8 }, (_, i) => `  step(${i})`)];
+    await write("app.py", `${code.join("\n")}\n`);
+    const base = await commit();
+    await write("app.py", `${[...code, "  last('FAKE-key-1')", "  end()"].join("\n")}\n`);
+    await commit();
+
+    const { patch } = await diffFrom(base);
+    expect(patch).not.toContain("FAKE-");
+    expect(patch).toContain('\n+(line withheld from reviewers: it holds a secret of a sensitive file, ".env")\n+  end()\n');
+    expect(patch).toContain("\n   step(7)\n");
+  });
+});
+
+describe("hunk headers next to sensitive files", () => {
+  it.each([
+    ["a long key that git cuts", `key = "${"FAKE-0a1b2c3d4e5f".repeat(8)}"`, ""],
+    ["a key at the end of a long line", `client = connect("https://api.example.com/v1", "FAKE-0a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d")`, ""],
+    ["a key that the user's pattern cuts", 'key = "FAKE-0a1b2c3d4e5f6a7b8c9d"', "^(key = .{12})"],
+  ])("never shows a part of %s", async (_, line, pattern) => {
+    const repo = await mkdtemp(join(tmpdir(), "factory-hunk-"));
+    const git = (...args: string[]) => execOk("git", ["-C", repo, ...args]);
+    try {
+      await git("init", "-q", "-b", "main");
+      await git("config", "user.email", "factory@example.test");
+      await git("config", "user.name", "factory");
+      if (pattern) await git("config", "diff.own.xfuncname", pattern);
+      await writeFile(join(repo, ".gitattributes"), pattern ? "*.py diff=own\n" : "");
+      await writeFile(join(repo, ".env"), `API_KEY=${/FAKE-\w+(?:-\w+)*/.exec(line)![0]}\n`);
+      const code = [line, ...Array.from({ length: 8 }, (_, i) => `  step(${i})`)];
+      await writeFile(join(repo, "app.py"), `${code.join("\n")}\n`);
+      await git("add", "-A");
+      await git("commit", "-q", "-m", "one");
+      const base = (await git("rev-parse", "HEAD")).trim();
+      await writeFile(join(repo, "app.py"), `${[...code, "  end()"].join("\n")}\n`);
+      await git("commit", "-q", "-a", "-m", "two");
+      const { patch } = await new GitWorktrees(repo, "main").diff({ path: repo, branch: "main", baseRef: base });
+      expect(patch).not.toContain("FAKE");
+      expect(patch).toMatch(/\n@@ [-+,\d ]+ @@\n {3}step\(5\)\n/);
+      expect(patch).toContain("+  end()\n");
+    } finally {
+      await rm(repo, { recursive: true, force: true });
+    }
+  });
 });
